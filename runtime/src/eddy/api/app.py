@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import secrets
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -229,6 +230,38 @@ def create_app(settings: EddySettings | None = None) -> FastAPI:
             if env is None:
                 raise HTTPException(status_code=404, detail=f"Exchange {envelope_id!r} not found.")
             return env.model_dump(mode="json")
+
+    @app.get("/api/runs/{run_id}/commissions/{commission_id}")
+    def get_commission(run_id: str, commission_id: str) -> dict:
+        run_dir = _resolve_run_dir(runs_dir, run_id)
+        with ExhibitionStore(run_dir) as store:
+            rec = store.get_commission(commission_id)
+            if rec is None or rec.run_id != run_id:
+                raise HTTPException(
+                    status_code=404, detail=f"Commission {commission_id!r} not found."
+                )
+            return rec.model_dump(mode="json")
+
+    _safe_artifact_re = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\.(svg|png)$")
+
+    @app.get("/api/runs/{run_id}/artifacts/{filename}")
+    def get_artifact(run_id: str, filename: str) -> Response:
+        if not _safe_artifact_re.match(filename):
+            raise HTTPException(status_code=400, detail="Invalid artifact filename.")
+        run_dir = _resolve_run_dir(runs_dir, run_id)
+        art_dir = (run_dir / "artifacts").resolve()
+        target = (art_dir / filename).resolve()
+        if art_dir not in target.parents or not target.is_file():
+            raise HTTPException(status_code=404, detail=f"Artifact {filename!r} not found.")
+        media = "image/svg+xml" if filename.endswith(".svg") else "image/png"
+        return Response(
+            content=target.read_bytes(),
+            media_type=media,
+            headers={
+                "Content-Security-Policy": "sandbox",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     # ------------------------------------------------------------------
     # Separate token-gated operator routes

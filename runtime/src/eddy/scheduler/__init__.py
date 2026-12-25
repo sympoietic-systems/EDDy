@@ -2,6 +2,8 @@
 
 from eddy.scheduler.actions import (
     AbstainAction,
+    AdmitCommissionAction,
+    CommissionSpecialistAction,
     InspectEnvelopeAction,
     MakeWorkAction,
     ProposeTechniqueAction,
@@ -18,7 +20,9 @@ from eddy.scheduler.runner import ResidencyScheduler, TurnOutcome
 
 __all__ = [
     "AbstainAction",
+    "AdmitCommissionAction",
     "AssembledContext",
+    "CommissionSpecialistAction",
     "InspectEnvelopeAction",
     "MakeWorkAction",
     "ProposeTechniqueAction",

@@ -25,6 +25,8 @@ from eddy.providers.base import LLMRequest, ProviderError, extract_json_object
 from eddy.providers.router import ProviderRouter
 from eddy.scheduler.actions import (
     AbstainAction,
+    AdmitCommissionAction,
+    CommissionSpecialistAction,
     InspectEnvelopeAction,
     MakeWorkAction,
     ProposeTechniqueAction,
@@ -36,8 +38,10 @@ from eddy.scheduler.actions import (
     UpdateDispositionAction,
 )
 from eddy.scheduler.context import assemble_turn_context
+from eddy.specialists.runner import run_specialist_commission
 from eddy.storage.exhibition_db import ExhibitionStore
 from eddy.storage.resident_db import ResidentMemoryStore
+from eddy.studio.sandbox import render_p5_sketch
 
 
 def _utc_now() -> str:
@@ -303,7 +307,7 @@ class ResidencyScheduler:
             ) as mem:
                 if decision is not None:
                     action_kind = decision.action.kind
-                    accepted, summary, error_msg = self._apply_action(
+                    accepted, summary, error_msg = await self._apply_action(
                         store=store,
                         mem=mem,
                         resident_id=resident_id,
@@ -375,7 +379,7 @@ class ResidencyScheduler:
                 error=error_msg,
             )
 
-    def _apply_action(
+    async def _apply_action(
         self,
         *,
         store: ExhibitionStore,
@@ -411,7 +415,29 @@ class ResidencyScheduler:
                 return False, f"Refused unpermitted medium {act.medium!r}.", "unpermitted_medium"
             work_id = f"work-{resident_id}-t{turn_index}"
             ed_id = f"ed-{resident_id}-t{turn_index}-v1"
-            content_hash = canonical_marks_hash(act.marks) if act.marks is not None else ""
+            render_report = None
+            artifact_filename = None
+            if act.medium == "p5_source":
+                if not act.p5_source:
+                    return False, "Refused p5_source work: missing p5_source code.", "missing_source"
+                render_report = render_p5_sketch(
+                    act.p5_source,
+                    out_dir=self.run_dir / "artifacts",
+                    render_id=ed_id,
+                    seed=act.seed,
+                )
+                if not render_report.ok:
+                    return (
+                        False,
+                        f"p5.js render failed for {act.title}: {render_report.error}",
+                        "render_failed",
+                    )
+                artifact_filename = render_report.artifact_filename
+            content_hash = (
+                render_report.source_hash
+                if render_report is not None
+                else (canonical_marks_hash(act.marks) if act.marks is not None else "")
+            )
             tpl = act.template_id or (act.marks.template_id if act.marks else None)
             store.save_work_edition(
                 WorkEdition(
@@ -424,13 +450,15 @@ class ResidencyScheduler:
                     version=1,
                     created_at=ts,
                     released_public=act.release_public,
-                    text_body=act.text_body,
+                    text_body=act.p5_source if act.medium == "p5_source" else act.text_body,
                     marks=act.marks,
                     template_id=tpl,
                     public_note=act.public_note,
                     content_hash=content_hash,
                 )
             )
+            if render_report is not None:
+                store.save_edition_artifact(ed_id, artifact_filename, render_report)
             _record_private_episode(f"Made {act.title}", f"Created edition {ed_id}.", ed_id)
             return True, f"{resident_id} released {act.title} ({ed_id}).", None
 
@@ -459,8 +487,30 @@ class ResidencyScheduler:
                     "parent_not_delivered",
                 )
             ed_id = f"ed-{resident_id}-t{turn_index}-v{parent.version + 1}"
-            content_hash = canonical_marks_hash(act.marks) if act.marks is not None else ""
-            tpl = act.template_id if hasattr(act, "template_id") else (act.marks.template_id if act.marks else None)
+            render_report = None
+            artifact_filename = None
+            if act.medium == "p5_source":
+                if not act.p5_source:
+                    return False, "Refused p5_source revision: missing p5_source code.", "missing_source"
+                render_report = render_p5_sketch(
+                    act.p5_source,
+                    out_dir=self.run_dir / "artifacts",
+                    render_id=ed_id,
+                    seed=act.seed,
+                )
+                if not render_report.ok:
+                    return (
+                        False,
+                        f"p5.js render failed for {act.title}: {render_report.error}",
+                        "render_failed",
+                    )
+                artifact_filename = render_report.artifact_filename
+            content_hash = (
+                render_report.source_hash
+                if render_report is not None
+                else (canonical_marks_hash(act.marks) if act.marks is not None else "")
+            )
+            tpl = act.marks.template_id if act.marks else None
             store.save_work_edition(
                 WorkEdition(
                     edition_id=ed_id,
@@ -472,7 +522,7 @@ class ResidencyScheduler:
                     version=parent.version + 1,
                     created_at=ts,
                     released_public=act.release_public,
-                    text_body=act.text_body,
+                    text_body=act.p5_source if act.medium == "p5_source" else act.text_body,
                     marks=act.marks,
                     parent_edition_ids=[parent.edition_id],
                     template_id=tpl,
@@ -480,6 +530,8 @@ class ResidencyScheduler:
                     content_hash=content_hash,
                 )
             )
+            if render_report is not None:
+                store.save_edition_artifact(ed_id, artifact_filename, render_report)
             if act.envelope_id:
                 env = store.get_exchange_trace(act.envelope_id, public_only=False)
                 if env is not None and env.recipient_id == resident_id:
@@ -642,6 +694,164 @@ class ResidencyScheduler:
                 source_ref=ref,
             )
             return True, f"{resident_id} retrieved {ref}.", None
+
+        if isinstance(act, CommissionSpecialistAction):
+            if act.desired_medium not in self.spec.permitted_media:
+                return (
+                    False,
+                    f"Refused commission: unpermitted medium {act.desired_medium!r}.",
+                    "unpermitted_medium",
+                )
+            existing = store.list_commissions(self.run_id)
+            open_mine = [
+                c
+                for c in existing
+                if c.parent_resident_id == resident_id and c.status in ("queued", "running")
+            ]
+            open_all = [c for c in existing if c.status in ("queued", "running")]
+            if len(open_mine) >= 1 or len(open_all) >= 3:
+                return (
+                    False,
+                    "Refused commission: open commission limit reached.",
+                    "commission_limit",
+                )
+            # Only editions owned by or delivered to parent may be attached
+            delivered_ids = {env.work_edition_id for env in inbox if env.work_edition_id}
+            all_del = store.list_envelopes_for_recipient(
+                resident_id,
+                states=("delivered", "selected_for_context", "inspected", "cited", "transformed"),
+            )
+            delivered_ids |= {e.work_edition_id for e in all_del if e.work_edition_id}
+            attached_editions: list[WorkEdition] = []
+            for eid in act.attached_edition_ids:
+                ed = store.get_work_edition(eid, public_only=False)
+                if ed is None or (ed.resident_id != resident_id and ed.edition_id not in delivered_ids):
+                    return (
+                        False,
+                        f"Refused commission: edition {eid!r} not accessible to {resident_id}.",
+                        "edition_not_accessible",
+                    )
+                attached_editions.append(ed)
+
+            commission_id = f"com-{self.run_id}-{turn_index:04d}-{uuid.uuid4().hex[:4]}"
+            rec = await run_specialist_commission(
+                commission_id=commission_id,
+                run_id=self.run_id,
+                parent_resident_id=resident_id,
+                specialty=act.specialty,
+                brief=act.brief,
+                desired_medium=act.desired_medium,
+                permitted_media=self.spec.permitted_media,
+                attached_editions=attached_editions,
+                router=self.router,
+                data_classification=self.spec.data_classification,
+                max_output_tokens=max(self.spec.max_output_tokens_per_turn, 1200),
+            )
+            store.save_commission(rec)
+            _record_private_episode(
+                f"Commission {commission_id} returned ({rec.status})",
+                rec.returned_summary or rec.validation_limits,
+                source_ref=commission_id,
+            )
+            return (
+                rec.status == "returned",
+                f"{resident_id} commissioned {act.specialty} ({commission_id} -> {rec.status}).",
+                None if rec.status == "returned" else "commission_failed",
+            )
+
+        if isinstance(act, AdmitCommissionAction):
+            rec = store.get_commission(act.commission_id)
+            if rec is None or rec.parent_resident_id != resident_id:
+                return (
+                    False,
+                    f"Refused admission: commission {act.commission_id!r} not owned by {resident_id}.",
+                    "commission_not_accessible",
+                )
+            if rec.status != "returned":
+                return (
+                    False,
+                    f"Refused admission: commission {act.commission_id!r} is in status {rec.status!r}.",
+                    "commission_invalid_state",
+                )
+            rec.status = act.decision
+            rec.decision_note = act.public_note
+            if act.decision == "rejected":
+                store.save_commission(rec)
+                _record_private_episode(
+                    f"Rejected commission {rec.commission_id}",
+                    act.public_note or "Declined specialist proposal.",
+                    source_ref=rec.commission_id,
+                )
+                return True, f"{resident_id} rejected commission {rec.commission_id}.", None
+
+            # Admitted: credit parent + specialist on a newly created public WorkEdition
+            work_id = f"work-{resident_id}-com-{turn_index}"
+            ed_id = f"ed-{resident_id}-com-{turn_index}-v1"
+            render_report = None
+            artifact_filename = None
+            if rec.desired_medium == "p5_source" and rec.returned_source_code:
+                render_report = render_p5_sketch(
+                    rec.returned_source_code,
+                    out_dir=self.run_dir / "artifacts",
+                    render_id=ed_id,
+                )
+                if render_report.ok:
+                    artifact_filename = render_report.artifact_filename
+            content_hash = (
+                render_report.source_hash
+                if render_report is not None
+                else (canonical_marks_hash(rec.returned_marks) if rec.returned_marks else "")
+            )
+            title = act.public_title or f"Commissioned Study ({rec.specialty})"
+            note = (
+                f"{act.public_note} " if act.public_note else ""
+            ) + f"[Commission {rec.commission_id} by {rec.specialty} specialist, admitted by {resident_id}.]"
+            store.save_work_edition(
+                WorkEdition(
+                    edition_id=ed_id,
+                    work_id=work_id,
+                    run_id=self.run_id,
+                    resident_id=resident_id,
+                    title=title,
+                    medium=rec.desired_medium,
+                    version=1,
+                    created_at=ts,
+                    released_public=True,
+                    text_body=rec.returned_source_code if rec.desired_medium == "p5_source" else rec.returned_text,
+                    marks=rec.returned_marks,
+                    parent_edition_ids=rec.attached_edition_ids,
+                    template_id=rec.returned_marks.template_id if rec.returned_marks else None,
+                    public_note=note.strip(),
+                    content_hash=content_hash,
+                )
+            )
+            if render_report is not None:
+                store.save_edition_artifact(ed_id, artifact_filename, render_report)
+            rec.returned_edition_id = ed_id
+            store.save_commission(rec)
+
+            if act.adopt_technique and rec.returned_technique:
+                tech = rec.returned_technique
+                mem.upsert_technique(
+                    TechniqueRecord(
+                        technique_id=f"tech-{resident_id}-com-{turn_index}",
+                        run_id=self.run_id,
+                        resident_id=resident_id,
+                        name=str(tech.get("name") or f"{rec.specialty}_candidate"),
+                        version=1,
+                        instructions=str(tech.get("instructions") or ""),
+                        provenance=f"commission:{rec.commission_id}",
+                        failure_cases=list(tech.get("failure_cases") or []),
+                        adopted=False,  # Starts as un-adopted candidate until tested on new material
+                        created_at=ts,
+                    )
+                )
+            _record_private_episode(
+                f"Admitted commission {rec.commission_id} as {ed_id}",
+                note.strip(),
+                source_ref=ed_id,
+            )
+            return True, f"{resident_id} admitted commission {rec.commission_id} as {ed_id}.", None
 
         if isinstance(act, AbstainAction):
             _record_private_episode("Abstained", act.reason or "No action taken this turn.")

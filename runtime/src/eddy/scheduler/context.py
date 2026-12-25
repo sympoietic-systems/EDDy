@@ -29,6 +29,8 @@ Allowed action kinds:
 - update_disposition (before_text, after_text, encounter_id)
 - propose_technique (name, instructions, failure_cases, adopted)
 - request_source (source_id, locator, query_note)
+- commission_specialist (specialty, brief, attached_edition_ids, desired_medium)
+- admit_commission (commission_id, decision: admitted|rejected, public_title, public_note, adopt_technique)
 - abstain (reason)"""
 
 

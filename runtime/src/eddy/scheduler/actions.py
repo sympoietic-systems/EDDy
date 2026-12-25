@@ -15,6 +15,8 @@ class MakeWorkAction(BaseModel):
     medium: MediumType
     text_body: str | None = None
     marks: MarkDocument | None = None
+    p5_source: str | None = None
+    seed: int = 42
     template_id: str | None = None
     public_note: str = ""
     release_public: bool = True
@@ -27,6 +29,8 @@ class ReviseWorkAction(BaseModel):
     medium: MediumType
     text_body: str | None = None
     marks: MarkDocument | None = None
+    p5_source: str | None = None
+    seed: int = 42
     envelope_id: str | None = None
     public_note: str = ""
     release_public: bool = True
@@ -79,6 +83,23 @@ class RequestSourceAction(BaseModel):
     query_note: str = ""
 
 
+class CommissionSpecialistAction(BaseModel):
+    kind: Literal["commission_specialist"] = "commission_specialist"
+    specialty: str = Field(min_length=1)
+    brief: str = Field(min_length=1)
+    attached_edition_ids: list[str] = Field(default_factory=list)
+    desired_medium: MediumType = "structured_marks"
+
+
+class AdmitCommissionAction(BaseModel):
+    kind: Literal["admit_commission"] = "admit_commission"
+    commission_id: str = Field(min_length=1)
+    decision: Literal["admitted", "rejected"]
+    public_title: str = ""
+    public_note: str = ""
+    adopt_technique: bool = False
+
+
 class AbstainAction(BaseModel):
     kind: Literal["abstain"] = "abstain"
     reason: str = ""
@@ -93,6 +114,8 @@ TurnAction = Annotated[
     | UpdateDispositionAction
     | ProposeTechniqueAction
     | RequestSourceAction
+    | CommissionSpecialistAction
+    | AdmitCommissionAction
     | AbstainAction,
     Field(discriminator="kind"),
 ]

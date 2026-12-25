@@ -14,11 +14,13 @@ from typing import Any
 from eddy.models import (
     ArchiveEvent,
     CohortProposal,
+    CommissionRecord,
     Envelope,
     EnvelopeState,
     EnvelopeTransition,
     ExclusionNote,
     MarkDocument,
+    P5RenderReport,
     ResidentProfile,
     RunRecord,
     RunStatus,
@@ -182,6 +184,21 @@ class ExhibitionStore:
                 run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
                 spec_json TEXT NOT NULL,
                 created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS commission_records (
+                commission_id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL REFERENCES runs(run_id),
+                parent_resident_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                record_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS edition_artifacts (
+                edition_id TEXT PRIMARY KEY REFERENCES work_editions(edition_id),
+                artifact_filename TEXT,
+                render_report_json TEXT
             );
 
             CREATE TABLE IF NOT EXISTS exclusions_noted (
@@ -531,6 +548,56 @@ class ExhibitionStore:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def save_commission(self, rec: CommissionRecord) -> CommissionRecord:
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO commission_records (
+                    commission_id, run_id, parent_resident_id, status, record_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec.commission_id,
+                    rec.run_id,
+                    rec.parent_resident_id,
+                    rec.status,
+                    rec.model_dump_json(),
+                    rec.created_at,
+                ),
+            )
+        return rec
+
+    def get_commission(self, commission_id: str) -> CommissionRecord | None:
+        row = self._conn.execute(
+            "SELECT record_json FROM commission_records WHERE commission_id = ?",
+            (commission_id,),
+        ).fetchone()
+        return CommissionRecord.model_validate_json(row["record_json"]) if row else None
+
+    def list_commissions(self, run_id: str) -> list[CommissionRecord]:
+        rows = self._conn.execute(
+            "SELECT record_json FROM commission_records WHERE run_id = ? ORDER BY created_at ASC, rowid ASC",
+            (run_id,),
+        ).fetchall()
+        return [CommissionRecord.model_validate_json(r["record_json"]) for r in rows]
+
+    def save_edition_artifact(
+        self,
+        edition_id: str,
+        artifact_filename: str | None,
+        render_report: P5RenderReport | None,
+    ) -> None:
+        report_json = render_report.model_dump_json() if render_report is not None else None
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO edition_artifacts (
+                    edition_id, artifact_filename, render_report_json
+                ) VALUES (?, ?, ?)
+                """,
+                (edition_id, artifact_filename, report_json),
+            )
+
     # ------------------------------------------------------------------
     # Read-only public projections
     # ------------------------------------------------------------------
@@ -745,6 +812,7 @@ class ExhibitionStore:
             "events": [ev.model_dump(mode="json") for ev in events],
             "exclusions_noted": [x.model_dump(mode="json") for x in self.list_public_exclusions()],
             "provider_switches": self.list_provider_switches(run.run_id),
+            "commissions": [c.model_dump(mode="json") for c in self.list_commissions(run.run_id)],
             "last_seq": events[-1].seq if events else 0,
         }
 
@@ -799,10 +867,19 @@ class ExhibitionStore:
             payload=json.loads(row["payload_json"]),
         )
 
-    @staticmethod
-    def _row_to_edition(row: sqlite3.Row) -> WorkEdition:
+    def _row_to_edition(self, row: sqlite3.Row) -> WorkEdition:
         marks_raw = row["marks_json"]
         marks = MarkDocument.model_validate_json(marks_raw) if marks_raw else None
+        art_row = self._conn.execute(
+            "SELECT artifact_filename, render_report_json FROM edition_artifacts WHERE edition_id = ?",
+            (row["edition_id"],),
+        ).fetchone()
+        artifact_filename = art_row["artifact_filename"] if art_row else None
+        render_report = (
+            P5RenderReport.model_validate_json(art_row["render_report_json"])
+            if (art_row and art_row["render_report_json"])
+            else None
+        )
         return WorkEdition(
             edition_id=row["edition_id"],
             work_id=row["work_id"],
@@ -819,6 +896,8 @@ class ExhibitionStore:
             template_id=row["template_id"],
             public_note=row["public_note"],
             content_hash=row["content_hash"],
+            artifact_filename=artifact_filename,
+            render_report=render_report,
         )
 
     def _row_to_envelope(self, row: sqlite3.Row) -> Envelope:

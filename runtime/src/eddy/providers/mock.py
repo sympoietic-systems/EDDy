@@ -310,6 +310,79 @@ class MockProvider:
         }
         return json.dumps(decision)
 
+    def _build_specialist_response(self, payload: dict[str, Any]) -> str:
+        specialty = str(payload.get("specialty", "specialist"))
+        desired = str(payload.get("desired_medium", "structured_marks"))
+        if desired == "p5_source":
+            p5_code = (
+                "function setup() {\n"
+                "  createCanvas(800, 500);\n"
+                "  randomSeed(42);\n"
+                "  background('#08090B');\n"
+                "  stroke('#E8EBF0');\n"
+                "  strokeWeight(1.25);\n"
+                "  noFill();\n"
+                "  for (let i = 0; i < 14; i++) {\n"
+                "    const y = 80 + i * 26;\n"
+                "    line(72, y, 470, y);\n"
+                "    line(530, y, 728, y);\n"
+                "  }\n"
+                "  bezier(450, 236, 480, 176, 520, 176, 550, 236);\n"
+                "}\n"
+            )
+            return json.dumps(
+                {
+                    "summary": f"Specialist ({specialty}) prepared a displaced 60px gap p5.js sketch.",
+                    "proposed_medium": "p5_source",
+                    "p5_source": p5_code,
+                    "proposed_technique": {
+                        "name": "displaced_interval_sketch",
+                        "instructions": "Keep gap width constant while shifting start X across templates.",
+                        "failure_cases": ["Fails on open canvas bounds where gap clips past width."],
+                    },
+                    "validation_limits": "Verified geometry only via isolated monochrome SVG runner.",
+                }
+            )
+        if desired == "text":
+            return json.dumps(
+                {
+                    "summary": f"Specialist ({specialty}) returned a bounded text analysis.",
+                    "proposed_medium": "text",
+                    "text_body": "Independent analysis of the attached edition only.",
+                    "validation_limits": "No access to parent private notes or unattached works.",
+                }
+            )
+        return json.dumps(
+            {
+                "summary": f"Specialist ({specialty}) returned a candidate void-preserving study.",
+                "proposed_medium": "structured_marks",
+                "marks": {
+                    "width": 800,
+                    "height": 500,
+                    "template_id": "sheet-open-v2",
+                    "margin_band": [470, 530],
+                    "operations": [
+                        {
+                            "op_id": "op-spec-field",
+                            "kind": "field_lines",
+                            "params": {"count": 14, "x0": 72, "x1": 728, "y0": 80, "y1": 420},
+                        },
+                        {
+                            "op_id": "op-spec-void",
+                            "kind": "band_remove",
+                            "params": {"x0": 470, "x1": 530, "y0": 70, "y1": 430},
+                        },
+                    ],
+                },
+                "proposed_technique": {
+                    "name": "gap_width_transfer",
+                    "instructions": "Measure void width before shifting horizontal anchor.",
+                    "failure_cases": ["Requires closed left/right field boundaries."],
+                },
+                "validation_limits": "Candidate only; requires parent trial and admission.",
+            }
+        )
+
     async def complete(self, req: LLMRequest) -> LLMResponse:
         if req.data_classification == "local_only" and self.capability.locality != "local":
             raise ProviderPolicyError(
@@ -329,6 +402,8 @@ class MockProvider:
 
             if "COHORT_FORMATION" in system_text:
                 content = self._build_cohort_response(payload)
+            elif "SPECIALIST_COMMISSION" in system_text:
+                content = self._build_specialist_response(payload)
             else:
                 content = self._build_turn_response(payload)
 

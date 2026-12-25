@@ -45,6 +45,7 @@ ComparisonClassification = Literal[
     "independent",
 ]
 AudioCueKind = Literal["friction_stroke", "interruption_gap", "detour_arc"]
+CommissionStatus = Literal["queued", "running", "returned", "admitted", "rejected", "failed"]
 
 
 class OperationDerivation(BaseModel):
@@ -127,6 +128,24 @@ class Work(BaseModel):
     released_public: bool = True
 
 
+class P5RenderReport(BaseModel):
+    """Technical report produced by the isolated p5.js creative coding sandbox."""
+
+    ok: bool
+    sandbox_kind: str = "node-permission-p5-lite"
+    render_id: str
+    source_hash: str
+    width: int = 800
+    height: int = 500
+    seed: int = 42
+    artifact_filename: str | None = None
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    stdout: str = ""
+    stderr: str = ""
+    error: str | None = None
+    duration_ms: float = 0.0
+
+
 class WorkEdition(BaseModel):
     """Immutable versioned edition of a work."""
 
@@ -145,6 +164,33 @@ class WorkEdition(BaseModel):
     template_id: str | None = None
     public_note: str = ""
     content_hash: str = ""
+    artifact_filename: str | None = None
+    render_report: P5RenderReport | None = None
+
+
+class CommissionRecord(BaseModel):
+    """Record of a resident-initiated temporary specialist commission."""
+
+    commission_id: str
+    run_id: str
+    parent_resident_id: str
+    specialty: str
+    brief: str
+    attached_edition_ids: list[str] = Field(default_factory=list)
+    desired_medium: MediumType = "structured_marks"
+    status: CommissionStatus = "queued"
+    created_at: str
+    completed_at: str | None = None
+    returned_summary: str = ""
+    returned_edition_id: str | None = None
+    returned_source_code: str | None = None
+    returned_marks: MarkDocument | None = None
+    returned_text: str | None = None
+    returned_technique: dict[str, Any] | None = None
+    validation_limits: str = ""
+    decision_note: str = ""
+    provider_id: str = ""
+    model_id: str = ""
 
 
 class EnvelopeTransition(BaseModel):
