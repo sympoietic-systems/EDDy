@@ -1,0 +1,63 @@
+{
+  "collection_id": "erased-line-v1",
+  "title": "Erased Line — Bounded Local Source Collection",
+  "description": "Concise primary studio and research passages for offline provenance verification. Residents may only retrieve documents listed in their material_allocation.",
+  "documents": [
+    {
+      "source_id": "src-template-spec",
+      "title": "Sheet A4 Margin Template Specification",
+      "author": "EDDY Apparatus Notes",
+      "date": "2026-12-24",
+      "passages": [
+        {
+          "locator": "p1",
+          "text": "Template sheet-a4-margin-v1 defines an 800x500 monochrome field with a default central margin guide at horizontal coordinates [340, 400] (60px width)."
+        },
+        {
+          "locator": "p2",
+          "text": "Two independent sheets sharing sheet-a4-margin-v1 can exhibit identical [340, 400] gaps without any recorded communication between their makers."
+        }
+      ]
+    },
+    {
+      "source_id": "src-scar01-note",
+      "title": "Scar 01 — Studio Retrospective",
+      "author": "Sympoietic Systems Archive",
+      "date": "2026-12-16",
+      "passages": [
+        {
+          "locator": "p1",
+          "text": "The sustained Biennale residency failed to take shape; earlier experiments yielded little, and the cause remains undetermined. A run in which nothing changes must still be preserved faithfully."
+        },
+        {
+          "locator": "p2",
+          "text": "Offered, received, used, and carried forward are four distinct records. A review never delivered to a resident cannot have been rejected by that resident."
+        }
+      ]
+    },
+    {
+      "source_id": "src-pask-colloquy",
+      "title": "Notes on Colloquy of Mobiles (1968)",
+      "author": "Gordon Pask (reference summary)",
+      "date": "1968",
+      "passages": [
+        {
+          "locator": "p1",
+          "text": "In the Colloquy, a reflected signal could alter another object's subsequent behaviour. Consequential influence requires a receiving action, not mere broadcast."
+        }
+      ]
+    },
+    {
+      "source_id": "src-counterproof-method",
+      "title": "Transfer and Counterwork Registration",
+      "author": "EDDY Studio Protocol",
+      "date": "2026-12-24",
+      "passages": [
+        {
+          "locator": "p1",
+          "text": "A counterwork may borrow the exact gesture or gap width it contests. Acoustic and visual resemblance alone never proves agreement or inheritance."
+        }
+      ]
+    }
+  ]
+}

@@ -101,6 +101,11 @@ def test_svg_rendering_is_monochrome_inert_and_supports_ghost() -> None:
     ghost = MarkDocument(
         operations=[
             MarkOperation(op_id="g1", kind="band_remove", params={"x0": 340, "x1": 400}),
+            MarkOperation(
+                op_id="ga1",
+                kind="annotation",
+                params={"x": 40, "y": 30, "text": "GHOST_HEADER_SHOULD_NOT_RENDER"},
+            ),
         ]
     )
     svg_single = render_marks_svg(doc, title="Study <1>")
@@ -113,3 +118,4 @@ def test_svg_rendering_is_monochrome_inert_and_supports_ghost() -> None:
     svg_cmp = render_marks_svg(doc, ghost_doc=ghost, title="Compare")
     assert 'data-layer="ghost-reference"' in svg_cmp
     assert "#5A606D" in svg_cmp
+    assert "GHOST_HEADER_SHOULD_NOT_RENDER" not in svg_cmp

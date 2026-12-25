@@ -103,6 +103,7 @@ class LaunchSpec(BaseModel):
         default_factory=lambda: ["sheet-a4-margin-v1", "sheet-open-v2"]
     )
     collection_items: list[dict[str, str]] = Field(default_factory=list)
+    collection_path: str | None = None
     max_total_calls: int | None = Field(default=None, ge=1)
     max_output_tokens_per_turn: int = Field(default=800, ge=128, le=8192)
     max_concurrent_calls: int = Field(default=1, ge=1, le=8)

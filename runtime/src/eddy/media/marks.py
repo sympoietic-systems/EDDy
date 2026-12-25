@@ -53,6 +53,7 @@ def _render_operations_group(
     opacity: float,
     stroke_width: float,
     dashed: bool = False,
+    include_annotations: bool = True,
 ) -> list[str]:
     parts: list[str] = []
     dash_attr = ' stroke-dasharray="5 5"' if dashed else ""
@@ -146,7 +147,7 @@ def _render_operations_group(
                 f'fill="none" stroke="{stroke}" stroke-width="0.9" '
                 f'stroke-dasharray="2 4" stroke-opacity="{opacity * 0.65:.2f}" />'
             )
-        elif op.kind == "annotation":
+        elif op.kind == "annotation" and include_annotations:
             x = float(p.get("x", 64.0))
             y = float(p.get("y", 42.0))
             text = escape(str(p.get("text", "")))
@@ -195,7 +196,12 @@ def render_marks_svg(
         lines.append('<g data-layer="ghost-reference">')
         lines.extend(
             _render_operations_group(
-                ghost_doc, stroke="#5A606D", opacity=0.45, stroke_width=1.0, dashed=True
+                ghost_doc,
+                stroke="#5A606D",
+                opacity=0.45,
+                stroke_width=1.0,
+                dashed=True,
+                include_annotations=False,
             )
         )
         lines.append("</g>")

@@ -14,6 +14,7 @@ param(
     [string]$RemoteTempBundle = "C:/Users/RTX_Spark/AppData/Local/Temp/eddy.bundle",
     [string]$RemoteGit = "D:\AI\tools\Git\cmd\git.exe",
     [string]$RemoteUv = "D:\AI\tools\uv\uv.exe",
+    [string]$IdentityFile = "",
     [switch]$SkipSync
 )
 
@@ -32,6 +33,11 @@ Example:
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $LocalBundle = Join-Path ([System.IO.Path]::GetTempPath()) ("eddy-" + [System.Guid]::NewGuid().ToString("N") + ".bundle")
 
+$SshArgs = @("-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new")
+if (-not [string]::IsNullOrWhiteSpace($IdentityFile)) {
+    $SshArgs += @("-i", $IdentityFile)
+}
+
 function Invoke-RemoteEncodedPwsh {
     param(
         [Parameter(Mandatory)][string]$TargetHost,
@@ -41,7 +47,7 @@ function Invoke-RemoteEncodedPwsh {
     $FullScript = $Prefix + $Script
     $Bytes = [System.Text.Encoding]::Unicode.GetBytes($FullScript)
     $Encoded = [Convert]::ToBase64String($Bytes)
-    & ssh -o BatchMode=yes $TargetHost "powershell -NoProfile -NonInteractive -EncodedCommand $Encoded"
+    & ssh @SshArgs $TargetHost "powershell -NoProfile -NonInteractive -EncodedCommand $Encoded"
     if ($LASTEXITCODE -ne 0) {
         throw "Remote PowerShell failed with exit code $LASTEXITCODE."
     }
@@ -72,7 +78,7 @@ try {
     }
 
     Write-Host "Uploading bundle to ${SparkHost}:${RemoteTempBundle}..."
-    & scp -o BatchMode=yes $LocalBundle "${SparkHost}:${RemoteTempBundle}"
+    & scp @SshArgs $LocalBundle "${SparkHost}:${RemoteTempBundle}"
     if ($LASTEXITCODE -ne 0) {
         throw "scp upload failed."
     }
@@ -99,9 +105,8 @@ try {
         if (-not (Test-Path `$parent)) {
             New-Item -ItemType Directory -Path `$parent -Force | Out-Null
         }
-        & `$git clone `$bundle `$repo
+        & `$git clone -b `$branch `$bundle `$repo
         if (`$LASTEXITCODE -ne 0) { throw 'git clone from bundle failed.' }
-        & `$git -c "safe.directory=`$safe" -C `$repo checkout -B `$branch origin/`$branch 2>`$null
     } else {
         & `$git -c "safe.directory=`$safe" -C `$repo fetch `$bundle `$branch
         if (`$LASTEXITCODE -ne 0) { throw 'git fetch from bundle failed.' }

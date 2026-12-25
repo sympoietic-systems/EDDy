@@ -408,7 +408,7 @@ body {
 
 .datum-track {
   position: relative;
-  height: 92px;
+  height: 104px;
   margin: 0 0.35rem;
 }
 
@@ -425,7 +425,7 @@ body {
   position: absolute;
   left: 0;
   right: 0;
-  top: calc(50% + 12px);
+  top: calc(50% + 10px);
   display: flex;
   justify-content: space-between;
   font-family: var(--mono);
@@ -476,7 +476,7 @@ body {
 }
 
 .datum-mark--below {
-  top: 72%;
+  top: 80%;
   background: var(--bg);
   border: 1px dashed var(--faint);
   color: var(--muted);

@@ -19,6 +19,7 @@ npm-debug.log*
 
 # Runtime data & transfer artifacts
 runs/
+exports/
 *.db
 *.db-wal
 *.db-shm

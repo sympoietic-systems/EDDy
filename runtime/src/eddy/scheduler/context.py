@@ -28,6 +28,7 @@ Allowed action kinds:
 - update_belief (belief_id, proposition, status, scope, opposing_note)
 - update_disposition (before_text, after_text, encounter_id)
 - propose_technique (name, instructions, failure_cases, adopted)
+- request_source (source_id, locator, query_note)
 - abstain (reason)"""
 
 

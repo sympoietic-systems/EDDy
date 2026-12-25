@@ -10,6 +10,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 
+from eddy.collections.store import load_collection, lookup_passage
 from eddy.media.marks import canonical_marks_hash
 from eddy.models import (
     BeliefRecord,
@@ -27,6 +28,7 @@ from eddy.scheduler.actions import (
     InspectEnvelopeAction,
     MakeWorkAction,
     ProposeTechniqueAction,
+    RequestSourceAction,
     ReviseWorkAction,
     SendEnvelopeAction,
     TurnDecision,
@@ -177,6 +179,45 @@ class ResidencyScheduler:
             completed_turns += 1
 
         return outcomes
+
+    async def run_autonomous(
+        self,
+        *,
+        interval_seconds: float = 5.0,
+        max_steps: int | None = None,
+        stop_event: asyncio.Event | None = None,
+        respect_wall_clock: bool = True,
+    ) -> list[TurnOutcome]:
+        """Run turns continuously on a paced clock until deadline, budget, max_steps, or stop."""
+        collected: list[TurnOutcome] = []
+        steps_taken = 0
+
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                break
+            if max_steps is not None and steps_taken >= max_steps:
+                break
+
+            batch = await self.run_steps(1, respect_wall_clock=respect_wall_clock)
+            if not batch:
+                break
+            collected.extend(batch)
+            steps_taken += len(batch)
+
+            if max_steps is not None and steps_taken >= max_steps:
+                break
+
+            if interval_seconds > 0:
+                if stop_event is not None:
+                    try:
+                        await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
+                        break
+                    except asyncio.TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(interval_seconds)
+
+        return collected
 
     async def _execute_single_turn(
         self,
@@ -562,6 +603,45 @@ class ResidencyScheduler:
             )
             _record_private_episode(f"Proposed technique {act.name}", act.instructions, tech_id)
             return True, f"{resident_id} recorded a private technique ({act.name}).", None
+
+        if isinstance(act, RequestSourceAction):
+            if not self.spec.collection_path:
+                return (
+                    False,
+                    f"Refused source lookup {act.source_id!r}: no local collection attached.",
+                    "source_unavailable",
+                )
+            col_path = Path(self.spec.collection_path)
+            if not col_path.is_file():
+                return (
+                    False,
+                    f"Refused source lookup {act.source_id!r}: collection file not found.",
+                    "source_unavailable",
+                )
+            collection = load_collection(col_path)
+            identity = mem.get_starting_identity() or {}
+            allocated = set(identity.get("material_allocation") or [])
+            col_ids = {d.source_id for d in collection.documents}
+            allowed_sources = allocated & col_ids
+            passage = lookup_passage(
+                collection,
+                act.source_id,
+                locator=act.locator,
+                allowed_source_ids=allowed_sources,
+            )
+            if passage is None:
+                return (
+                    False,
+                    f"Refused source lookup: {act.source_id!r} not allocated or unavailable.",
+                    "source_unavailable",
+                )
+            ref = f"{passage['source_id']}#{passage['locator']}"
+            _record_private_episode(
+                f"Retrieved source {ref} ({passage['title']})",
+                passage["text"],
+                source_ref=ref,
+            )
+            return True, f"{resident_id} retrieved {ref}.", None
 
         if isinstance(act, AbstainAction):
             _record_private_episode("Abstained", act.reason or "No action taken this turn.")

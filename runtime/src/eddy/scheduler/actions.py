@@ -72,6 +72,13 @@ class ProposeTechniqueAction(BaseModel):
     adopted: bool = False
 
 
+class RequestSourceAction(BaseModel):
+    kind: Literal["request_source"] = "request_source"
+    source_id: str = Field(min_length=1)
+    locator: str | None = None
+    query_note: str = ""
+
+
 class AbstainAction(BaseModel):
     kind: Literal["abstain"] = "abstain"
     reason: str = ""
@@ -85,6 +92,7 @@ TurnAction = Annotated[
     | UpdateBeliefAction
     | UpdateDispositionAction
     | ProposeTechniqueAction
+    | RequestSourceAction
     | AbstainAction,
     Field(discriminator="kind"),
 ]

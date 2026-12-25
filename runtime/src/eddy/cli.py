@@ -10,7 +10,9 @@ from pathlib import Path
 import uvicorn
 
 from eddy.api.app import create_app
+from eddy.collections.store import collection_to_launch_items, load_collection
 from eddy.config import EddySettings
+from eddy.export.static_bundle import export_static_replay
 from eddy.fixtures.rehearsal import DEFAULT_REHEARSAL_RUN_ID, seed_erased_line_rehearsal
 from eddy.orchestrator.launch import LaunchSpec, launch_residency
 from eddy.providers.mock import MockProvider
@@ -57,6 +59,7 @@ def main(argv: list[str] | None = None) -> None:
     launch_p.add_argument(
         "--condition", choices=("contact", "isolated", "solo"), default="contact"
     )
+    launch_p.add_argument("--collection", type=Path, default=None, help="Local JSON source collection.")
     launch_p.add_argument("--provider", choices=("mock", "openai_compat"), default=None)
     launch_p.add_argument("--steps", type=int, default=0, help="Initial turns to execute.")
     launch_p.add_argument("--run-id", default=None, help="Optional explicit run ID.")
@@ -67,6 +70,20 @@ def main(argv: list[str] | None = None) -> None:
     step_p.add_argument("--steps", type=int, default=4)
     step_p.add_argument("--provider", choices=("mock", "openai_compat"), default=None)
     step_p.add_argument("--runs-dir", type=Path, default=None, help="Override EDDY_RUNS_DIR.")
+
+    run_p = sub.add_parser(
+        "run", help="Run an existing residency autonomously on a paced clock until deadline or stop."
+    )
+    run_p.add_argument("--run-id", required=True)
+    run_p.add_argument("--interval", type=float, default=5.0, help="Seconds between turns.")
+    run_p.add_argument("--max-steps", type=int, default=None, help="Optional step cap.")
+    run_p.add_argument("--provider", choices=("mock", "openai_compat"), default=None)
+    run_p.add_argument("--runs-dir", type=Path, default=None, help="Override EDDY_RUNS_DIR.")
+
+    export_p = sub.add_parser("export", help="Export a dated static replay bundle (public only).")
+    export_p.add_argument("--run-id", required=True)
+    export_p.add_argument("--out-dir", type=Path, default=Path("./exports"))
+    export_p.add_argument("--runs-dir", type=Path, default=None, help="Override EDDY_RUNS_DIR.")
 
     probe_p = sub.add_parser(
         "probe-llm", help="Check connectivity and models on EDDY_LLM_BASE_URL."
@@ -94,19 +111,31 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "launch":
         target = args.runs_dir if args.runs_dir is not None else settings.runs_dir
         router = _make_router(settings, provider_override=args.provider)
+        collection_items: list[dict[str, str]] = []
+        collection_path_str: str | None = None
+        if args.collection is not None:
+            col = load_collection(args.collection)
+            collection_items = collection_to_launch_items(col)
+            collection_path_str = str(args.collection.resolve())
+
         spec = LaunchSpec(
             question=args.question,
             duration_seconds=args.duration,
             min_residents=args.min_residents,
             max_residents=args.max_residents,
             condition=args.condition,
+            collection_items=collection_items,
+            collection_path=collection_path_str,
             run_id=args.run_id,
         )
 
         async def _run_launch() -> None:
             res = await launch_residency(target, spec, router)
             print(f"Launched run '{res.run_id}' at {res.run_dir}")
-            print(f"Cohort ({len(res.cohort.residents)} residents via {res.provider_id}/{res.model_id}, attempts={res.formation_attempts}):")
+            print(
+                f"Cohort ({len(res.cohort.residents)} residents via {res.provider_id}/{res.model_id}, "
+                f"attempts={res.formation_attempts}):"
+            )
             for r in res.cohort.residents:
                 print(f"  - {r.resident_id} ({r.name}): {r.practice}")
             print(f"Blind spot: {res.cohort.blind_spot}")
@@ -135,6 +164,31 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"  [W{o.wave} T{o.turn_index} {status}] {o.summary}")
 
         asyncio.run(_run_step())
+        return
+
+    if args.command == "run":
+        target = args.runs_dir if args.runs_dir is not None else settings.runs_dir
+        run_dir = Path(target) / args.run_id
+        router = _make_router(settings, provider_override=args.provider)
+
+        async def _run_auto() -> None:
+            sched = ResidencyScheduler.resume(run_dir, router)
+            outcomes = await sched.run_autonomous(
+                interval_seconds=args.interval,
+                max_steps=args.max_steps,
+            )
+            print(f"Autonomous run finished ({len(outcomes)} turn(s)) for '{args.run_id}'.")
+
+        try:
+            asyncio.run(_run_auto())
+        except KeyboardInterrupt:
+            print(f"Interrupted autonomous run '{args.run_id}'. State checkpointed cleanly.")
+        return
+
+    if args.command == "export":
+        target = args.runs_dir if args.runs_dir is not None else settings.runs_dir
+        bundle_dir = export_static_replay(Path(target) / args.run_id, args.out_dir)
+        print(f"Exported static replay bundle to {bundle_dir}")
         return
 
     if args.command == "probe-llm":
