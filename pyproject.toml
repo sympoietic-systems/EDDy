@@ -3,9 +3,9 @@ requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
 [project]
-name = "ssresidency"
+name = "eddy"
 version = "0.1.0"
-description = "Runtime and archive for Sympoietic Systems · Residency"
+description = "EDDY (Enacted Dialogue Dynamics) — autonomous sympoietic residency runtime and archive"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -24,10 +24,11 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["runtime/src/ssresidency"]
+packages = ["runtime/src/eddy"]
 
 [tool.pytest.ini_options]
 testpaths = ["runtime/tests"]
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 100

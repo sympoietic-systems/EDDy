@@ -1,6 +1,6 @@
-# Sympoietic Systems · Residency
+# EDDY — Enacted Dialogue Dynamics
 
-Research dossier and runtime implementation for **Sympoietic Systems · Residency**.
+Autonomous sympoietic residency runtime, dual-archive provenance store, and read-only investigation interface (conceived in the Sympoietic Systems · Residency dossier).
 Start with the curatorial and technical dossier in [docs/README.md](docs/README.md).
 
 ## Repository Layout
@@ -8,7 +8,7 @@ Start with the curatorial and technical dossier in [docs/README.md](docs/README.
 ```text
 docs/          Research dossier, visual protocol, and reference imagery
 runtime/       Python runtime (FastAPI, SQLite WAL/FTS5, scheduler, providers)
-  src/ssresidency/
+  src/eddy/
   tests/
 web/           Read-only monochrome investigation UI (planned)
 collections/   Bounded local source collections for residency trials
@@ -24,15 +24,17 @@ Runtime state (`runs/`, `*.db*`), virtual environments (`.venv/`), and secrets (
    uv venv .venv
    uv pip install --python .venv\Scripts\python.exe -e ".[dev]"
    ```
-2. Copy `.env.example` to `.env` and adjust settings for your machine. By default, local development uses `SSR_LLM_MODE=mock`.
+2. Copy `.env.example` to `.env` and adjust settings for your machine. By default, local development uses `EDDY_LLM_MODE=mock`.
 3. Run tests:
    ```powershell
    .venv\Scripts\pytest
    ```
 
-## Deploying to Spark
+## Git Remote & Spark Deployment
 
-Keep host addresses and SSH details out of this repository. Pass the SSH target via `$env:SPARK_SSH_HOST` (or `-SparkHost`) when deploying a clean commit:
+The primary remote is `origin` (`https://github.com/sympoietic-systems/EDDY.git`). Push feature/chore branches to `origin`, then pull on Spark—or deploy any clean committed branch directly via `git bundle` over SCP.
+
+Keep host addresses and SSH details out of this repository. Pass the SSH target via `$env:SPARK_SSH_HOST` (or `-SparkHost`):
 
 ```powershell
 $env:SPARK_SSH_HOST = "user@your-spark-host"
@@ -40,4 +42,4 @@ pwsh -File scripts/deploy-spark.ps1
 ```
 
 See `scripts/deploy-spark.ps1` for optional flags (`-RemoteDir`, `-Branch`, `-SkipSync`).
-On Spark, store run databases and scratch outputs outside the repo under `D:\Projects\_runs\ssresidency\`.
+On Spark, clone/deploy to `D:\Projects\EDDY` and store run databases and scratch outputs outside the repo under `D:\Projects\_runs\eddy\`.

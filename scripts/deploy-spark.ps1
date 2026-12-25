@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Deploys a clean Git commit of SSResidency to a remote Windows Spark host via git bundle over SCP.
+    Deploys a clean Git commit of EDDY to a remote Windows Spark host via git bundle over SCP.
 
 .DESCRIPTION
     Host-agnostic deployment helper. Supply -SparkHost or set $env:SPARK_SSH_HOST.
@@ -9,9 +9,9 @@
 [CmdletBinding()]
 param(
     [string]$SparkHost = $env:SPARK_SSH_HOST,
-    [string]$RemoteDir = "D:/Projects/SSResidency",
+    [string]$RemoteDir = "D:/Projects/EDDY",
     [string]$Branch = "main",
-    [string]$RemoteTempBundle = "C:/Users/RTX_Spark/AppData/Local/Temp/ssresidency.bundle",
+    [string]$RemoteTempBundle = "C:/Users/RTX_Spark/AppData/Local/Temp/eddy.bundle",
     [string]$RemoteGit = "D:\AI\tools\Git\cmd\git.exe",
     [string]$RemoteUv = "D:\AI\tools\uv\uv.exe",
     [switch]$SkipSync
@@ -30,7 +30,7 @@ Example:
 }
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$LocalBundle = Join-Path ([System.IO.Path]::GetTempPath()) ("ssresidency-" + [System.Guid]::NewGuid().ToString("N") + ".bundle")
+$LocalBundle = Join-Path ([System.IO.Path]::GetTempPath()) ("eddy-" + [System.Guid]::NewGuid().ToString("N") + ".bundle")
 
 function Invoke-RemoteEncodedPwsh {
     param(
