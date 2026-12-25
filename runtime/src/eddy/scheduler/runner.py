@@ -140,6 +140,7 @@ class ResidencyScheduler:
         max_steps: int,
         *,
         respect_wall_clock: bool = True,
+        max_tokens_override: int | None = None,
     ) -> list[TurnOutcome]:
         """Execute up to ``max_steps`` fair rotating resident turns."""
         if max_steps <= 0:
@@ -184,6 +185,7 @@ class ResidencyScheduler:
                 peer_ids=peer_ids,
                 started_at=started_at,
                 action_id=action_id,
+                max_tokens_override=max_tokens_override,
             )
             outcomes.append(outcome)
             completed_turns += 1
@@ -238,6 +240,7 @@ class ResidencyScheduler:
         peer_ids: list[str],
         started_at: str,
         action_id: str,
+        max_tokens_override: int | None = None,
     ) -> TurnOutcome:
         async with self._sem:
             with ExhibitionStore(self.run_dir) as store:
@@ -282,8 +285,11 @@ class ResidencyScheduler:
             provider_id = adapter.capability.provider_id
             model_id = adapter.capability.model_id
             latency_ms = 0.0
+            completion_tokens = 0
+            finish_reason = ""
             repair_attempts = 0
             max_repairs = 1
+            turn_max_tokens = max_tokens_override or self.spec.max_output_tokens_per_turn
 
             for attempt in range(max_repairs + 1):
                 req_action_id = (
@@ -292,7 +298,7 @@ class ResidencyScheduler:
                 req = LLMRequest(
                     messages=messages,
                     temperature=0.7 if attempt == 0 else 0.2,
-                    max_tokens=self.spec.max_output_tokens_per_turn,
+                    max_tokens=turn_max_tokens,
                     response_format_json=True,
                     data_classification=self.spec.data_classification,
                     logical_action_id=req_action_id,
@@ -304,6 +310,8 @@ class ResidencyScheduler:
                     provider_id = resp.provider_id
                     model_id = resp.model_id
                     latency_ms += resp.latency_ms
+                    completion_tokens += resp.completion_tokens
+                    finish_reason = resp.finish_reason
                     raw_obj = extract_json_object(resp.content)
                     decision = TurnDecision.model_validate(raw_obj)
                     error_msg = None
@@ -394,6 +402,8 @@ class ResidencyScheduler:
                         "provider_id": provider_id,
                         "model_id": model_id,
                         "latency_ms": round(latency_ms, 2),
+                        "completion_tokens": completion_tokens,
+                        "finish_reason": finish_reason,
                         "repair_attempts": repair_attempts,
                         "error": error_msg,
                     },

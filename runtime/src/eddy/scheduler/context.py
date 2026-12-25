@@ -31,7 +31,13 @@ Allowed action kinds:
 - request_source (source_id, locator, query_note)
 - commission_specialist (specialty, brief, attached_edition_ids, desired_medium)
 - admit_commission (commission_id, decision: admitted|rejected, public_title, public_note, adopt_technique)
-- abstain (reason)"""
+- abstain (reason)
+
+Work payload rules:
+- If medium is "text": set marks to null and put prose in text_body.
+- If medium is "structured_marks": marks MUST be a JSON object (never a string or list), e.g.:
+  {"width":800,"height":500,"template_id":"sheet-a4-margin-v1","margin_band":[340,400],"operations":[{"op_id":"op-1","kind":"field_lines","params":{"count":16,"x0":72,"x1":728,"y0":80,"y1":420}},{"op_id":"op-2","kind":"band_remove","params":{"x0":340,"x1":400,"y0":70,"y1":430}}]}
+  Valid operations[].kind: field_lines, stroke, band_remove, detour, cut, gap, overlay, annotation."""
 
 
 def _est_tokens(text: str) -> int:

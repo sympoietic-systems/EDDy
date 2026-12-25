@@ -63,6 +63,7 @@ def main(argv: list[str] | None = None) -> None:
     step_p = sub.add_parser("step", help="Resume an existing residency and execute turns.")
     step_p.add_argument("--run-id", required=True)
     step_p.add_argument("--steps", type=int, default=4)
+    step_p.add_argument("--max-tokens", type=int, default=None, help="Override max output tokens per turn.")
     step_p.add_argument("--provider", choices=ALL_PROVIDER_IDS, default=None)
     step_p.add_argument("--runs-dir", type=Path, default=None, help="Override EDDY_RUNS_DIR.")
 
@@ -163,7 +164,7 @@ def main(argv: list[str] | None = None) -> None:
 
         async def _run_step() -> None:
             sched = ResidencyScheduler.resume(run_dir, router)
-            outcomes = await sched.run_steps(args.steps)
+            outcomes = await sched.run_steps(args.steps, max_tokens_override=args.max_tokens)
             print(f"Executed {len(outcomes)} turn(s) in '{args.run_id}':")
             for o in outcomes:
                 status = "OK" if o.accepted else "REJECTED"
