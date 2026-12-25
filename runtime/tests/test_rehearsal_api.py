@@ -116,3 +116,27 @@ def test_sse_stream_respects_after_seq_and_operator_auth(tmp_path: Path) -> None
     body = ok_audit.json()
     assert body["integrity_check"] == "ok"
     assert body["operator_only_events"] == 1
+
+
+def test_optional_static_web_dist_serving(tmp_path: Path) -> None:
+    runs_dir = tmp_path / "runs"
+    dist_dir = tmp_path / "dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<!doctype html><html><body>EDDY UI</body></html>", encoding="utf-8")
+    (dist_dir / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+
+    seed_erased_line_rehearsal(runs_dir)
+    settings = EddySettings(
+        runs_dir=runs_dir,
+        operator_token="secret-test-token",
+        web_dist_dir=dist_dir,
+    )
+    client = TestClient(create_app(settings))
+
+    index_resp = client.get("/")
+    assert index_resp.status_code == 200
+    assert "text/html" in index_resp.headers["content-type"]
+    assert "EDDY UI" in index_resp.text
+    assert client.get("/assets/app.js").status_code == 200
+    assert client.get("/api/runs").status_code == 200
+    assert client.get(f"/operator/runs/{DEFAULT_REHEARSAL_RUN_ID}/audit").status_code == 401

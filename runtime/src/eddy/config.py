@@ -26,5 +26,7 @@ class EddySettings(BaseSettings):
     runs_dir: Path = Path("./runs")
     host: str = "127.0.0.1"
     port: int = 8010
+    # Auth token for /operator/* routes (replace before any shared deployment)
     operator_token: str = "change-me-local"
     cors_origins: list[str] = ["http://127.0.0.1:4180", "http://localhost:4180"]
+    web_dist_dir: Path | None = None

@@ -10,7 +10,8 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from eddy.config import EddySettings
@@ -315,5 +316,23 @@ def create_app(settings: EddySettings | None = None) -> FastAPI:
                 reason=payload.reason,
             )
         return {"switched": True, "switch": switch_row}
+
+    # Optional static serving for built monochrome investigation UI (web/dist)
+    candidate_dist = cfg.web_dist_dir
+    if candidate_dist is None:
+        repo_dist = Path(__file__).resolve().parents[4] / "web" / "dist"
+        if (repo_dist / "index.html").is_file():
+            candidate_dist = repo_dist
+
+    if candidate_dist is not None and (candidate_dist / "index.html").is_file():
+        assets_dir = candidate_dist / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="web-assets")
+
+        index_file = candidate_dist / "index.html"
+
+        @app.get("/", include_in_schema=False)
+        def serve_index() -> FileResponse:
+            return FileResponse(str(index_file), media_type="text/html")
 
     return app
