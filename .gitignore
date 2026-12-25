@@ -1,0 +1,29 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / Web
+web/node_modules/
+web/dist/
+npm-debug.log*
+
+# Local config & secrets
+.env
+.env.local
+
+# Runtime data & transfer artifacts
+runs/
+*.db
+*.db-wal
+*.db-shm
+*.bundle
+
+# OS / Editor
+.DS_Store
+Thumbs.db
