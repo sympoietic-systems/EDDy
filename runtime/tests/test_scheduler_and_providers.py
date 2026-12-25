@@ -40,9 +40,13 @@ async def test_contact_vs_isolated_vs_solo_waves(tmp_path: Path) -> None:
     assert any(o.action_kind == "send_envelope" for o in outcomes_c if o.wave >= 2)
 
     with ExhibitionStore(Path(launch_c.run_dir)) as store:
-        snap_text = json.dumps(store.get_public_snapshot())
+        snap = store.get_public_snapshot()
+        snap_text = json.dumps(snap)
         assert "PRIVATE_NOTE_" not in snap_text
         assert len(store.list_public_envelopes()) >= 1
+        completed = [ev for ev in snap["events"] if ev["event_type"] == "turn_completed"]
+        assert any("edition_id" in ev["payload"] for ev in completed)
+        assert any("envelope_id" in ev["payload"] for ev in completed)
 
     first_res = launch_c.cohort.residents[0].resident_id
     second_res = launch_c.cohort.residents[1].resident_id

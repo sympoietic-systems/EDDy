@@ -443,14 +443,20 @@ function renderDatum(): string {
     const pct = (computeDatumPosition(ev.elapsed_seconds, dur) * 100).toFixed(2);
     const tLabel = formatElapsed(ev.elapsed_seconds);
 
-    if (ev.event_type === "work_released" && typeof ev.payload.edition_id === "string") {
+    if (
+      (ev.event_type === "work_released" || ev.event_type === "turn_completed") &&
+      typeof ev.payload.edition_id === "string"
+    ) {
       const edId = ev.payload.edition_id;
       const ed = editionById.get(edId);
       const isSelected = edId === state.selectedEditionId;
       marksHtml.push(
         `<button class="datum-mark datum-mark--work${isSelected ? " datum-mark--selected" : ""}" style="left:${pct}%" data-action="select-edition" data-edition="${esc(edId)}" aria-label="${esc(`${tLabel} — ${ed?.title ?? edId} by ${ev.actor_id ?? "unknown"}`)}" title="${esc(`${tLabel} · ${ed?.title ?? edId}`)}">${esc((ed?.title ?? edId).slice(0, 1))}</button>`,
       );
-    } else if (ev.event_type === "envelope_sent") {
+    } else if (
+      ev.event_type === "envelope_sent" ||
+      (ev.event_type === "turn_completed" && !ev.payload.edition_id)
+    ) {
       const envId =
         typeof ev.payload.envelope_id === "string"
           ? ev.payload.envelope_id

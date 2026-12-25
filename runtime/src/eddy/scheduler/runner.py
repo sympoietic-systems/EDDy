@@ -345,9 +345,10 @@ class ResidencyScheduler:
             with ExhibitionStore(self.run_dir) as store, ResidentMemoryStore(
                 self.run_dir, self.run_id, resident_id
             ) as mem:
+                extra_payload: dict[str, object] = {}
                 if decision is not None:
                     action_kind = decision.action.kind
-                    accepted, summary, error_msg = await self._apply_action(
+                    accepted, summary, error_msg, extra_payload = await self._apply_action(
                         store=store,
                         mem=mem,
                         resident_id=resident_id,
@@ -363,6 +364,15 @@ class ResidencyScheduler:
 
                 # Store turn outcome event publicly (never includes private_note!)
                 store.update_resident_status(resident_id, "resting")
+                public_payload: dict[str, object] = {
+                    "turn_index": turn_index,
+                    "wave": wave,
+                    "action_kind": action_kind,
+                    "accepted": accepted,
+                    "provider_id": provider_id,
+                    "model_id": model_id,
+                    **extra_payload,
+                }
                 store.append_event(
                     event_id=f"evt-{action_id}",
                     action_id=action_id,
@@ -373,14 +383,7 @@ class ResidencyScheduler:
                     actor_id=resident_id,
                     visibility="public",
                     summary=summary,
-                    payload={
-                        "turn_index": turn_index,
-                        "wave": wave,
-                        "action_kind": action_kind,
-                        "accepted": accepted,
-                        "provider_id": provider_id,
-                        "model_id": model_id,
-                    },
+                    payload=public_payload,
                 )
 
                 # Store operator-only telemetry event with context accounting
@@ -434,7 +437,7 @@ class ResidencyScheduler:
         ts: str,
         decision: TurnDecision,
         inbox: list[Envelope],
-    ) -> tuple[bool, str, str | None]:
+    ) -> tuple[bool, str, str | None, dict[str, object]]:
         act = decision.action
 
         def _record_private_episode(title: str, content: str, source_ref: str | None = None) -> None:
@@ -455,14 +458,14 @@ class ResidencyScheduler:
 
         if isinstance(act, MakeWorkAction):
             if act.medium not in self.spec.permitted_media:
-                return False, f"Refused unpermitted medium {act.medium!r}.", "unpermitted_medium"
+                return False, f"Refused unpermitted medium {act.medium!r}.", "unpermitted_medium", {}
             work_id = f"work-{resident_id}-t{turn_index}"
             ed_id = f"ed-{resident_id}-t{turn_index}-v1"
             render_report = None
             artifact_filename = None
             if act.medium == "p5_source":
                 if not act.p5_source:
-                    return False, "Refused p5_source work: missing p5_source code.", "missing_source"
+                    return False, "Refused p5_source work: missing p5_source code.", "missing_source", {}
                 render_report = render_p5_sketch(
                     act.p5_source,
                     out_dir=self.run_dir / "artifacts",
@@ -474,6 +477,7 @@ class ResidencyScheduler:
                         False,
                         f"p5.js render failed for {act.title}: {render_report.error}",
                         "render_failed",
+                        {},
                     )
                 artifact_filename = render_report.artifact_filename
             content_hash = (
@@ -503,17 +507,23 @@ class ResidencyScheduler:
             if render_report is not None:
                 store.save_edition_artifact(ed_id, artifact_filename, render_report)
             _record_private_episode(f"Made {act.title}", f"Created edition {ed_id}.", ed_id)
-            return True, f"{resident_id} released {act.title} ({ed_id}).", None
+            return (
+                True,
+                f"{resident_id} released {act.title} ({ed_id}).",
+                None,
+                {"work_id": work_id, "edition_id": ed_id},
+            )
 
         if isinstance(act, ReviseWorkAction):
             if act.medium not in self.spec.permitted_media:
-                return False, f"Refused unpermitted medium {act.medium!r}.", "unpermitted_medium"
+                return False, f"Refused unpermitted medium {act.medium!r}.", "unpermitted_medium", {}
             parent = store.get_work_edition(act.parent_edition_id, public_only=False)
             if parent is None:
                 return (
                     False,
                     f"Refused revision: parent edition {act.parent_edition_id!r} not found.",
                     "missing_parent",
+                    {},
                 )
             delivered_edition_ids = {env.work_edition_id for env in inbox if env.work_edition_id}
             all_delivered_envs = store.list_envelopes_for_recipient(
@@ -528,13 +538,14 @@ class ResidencyScheduler:
                     False,
                     f"Refused revision: {parent.edition_id} was never delivered to {resident_id}.",
                     "parent_not_delivered",
+                    {},
                 )
             ed_id = f"ed-{resident_id}-t{turn_index}-v{parent.version + 1}"
             render_report = None
             artifact_filename = None
             if act.medium == "p5_source":
                 if not act.p5_source:
-                    return False, "Refused p5_source revision: missing p5_source code.", "missing_source"
+                    return False, "Refused p5_source revision: missing p5_source code.", "missing_source", {}
                 render_report = render_p5_sketch(
                     act.p5_source,
                     out_dir=self.run_dir / "artifacts",
@@ -546,6 +557,7 @@ class ResidencyScheduler:
                         False,
                         f"p5.js render failed for {act.title}: {render_report.error}",
                         "render_failed",
+                        {},
                     )
                 artifact_filename = render_report.artifact_filename
             content_hash = (
@@ -586,7 +598,12 @@ class ResidencyScheduler:
                 f"Produced revision {ed_id} from {parent.edition_id}.",
                 ed_id,
             )
-            return True, f"{resident_id} released revision {act.title} ({ed_id}).", None
+            return (
+                True,
+                f"{resident_id} released revision {act.title} ({ed_id}).",
+                None,
+                {"work_id": parent.work_id, "edition_id": ed_id},
+            )
 
         if isinstance(act, SendEnvelopeAction):
             if wave < 2 or self.spec.condition != "contact":
@@ -594,12 +611,14 @@ class ResidencyScheduler:
                     False,
                     f"Refused envelope in wave {wave} (condition={self.spec.condition}).",
                     "exchange_not_open",
+                    {},
                 )
             if act.recipient_id not in peer_ids:
                 return (
                     False,
                     f"Refused envelope to unknown recipient {act.recipient_id!r}.",
                     "unknown_recipient",
+                    {},
                 )
             env_id = f"env-{self.run_id}-{turn_index:04d}-{uuid.uuid4().hex[:4]}"
             store.create_envelope(
@@ -630,6 +649,7 @@ class ResidencyScheduler:
                 True,
                 f"{resident_id} sent {act.envelope_type} ({env_id}) to {act.recipient_id}.",
                 None,
+                {"envelope_id": env_id, "recipient_id": act.recipient_id},
             )
 
         if isinstance(act, InspectEnvelopeAction):
@@ -639,6 +659,7 @@ class ResidencyScheduler:
                     False,
                     f"Refused inspect: envelope {act.envelope_id!r} not addressed to {resident_id}.",
                     "envelope_not_accessible",
+                    {},
                 )
             store.advance_envelope(act.envelope_id, act.decision, ts, act.response_note)
             _record_private_episode(
@@ -646,7 +667,12 @@ class ResidencyScheduler:
                 act.response_note or env.statement,
                 act.envelope_id,
             )
-            return True, f"{resident_id} marked {act.envelope_id} as {act.decision}.", None
+            return (
+                True,
+                f"{resident_id} marked {act.envelope_id} as {act.decision}.",
+                None,
+                {"envelope_id": act.envelope_id, "decision": act.decision},
+            )
 
         if isinstance(act, UpdateBeliefAction):
             mem.upsert_belief(
@@ -662,7 +688,7 @@ class ResidencyScheduler:
                 )
             )
             _record_private_episode(f"Updated belief {act.belief_id}", act.proposition, act.belief_id)
-            return True, f"{resident_id} updated a private belief ({act.status}).", None
+            return True, f"{resident_id} updated a private belief ({act.status}).", None, {}
 
         if isinstance(act, UpdateDispositionAction):
             next_ver = len(mem.list_dispositions()) + 1
@@ -678,7 +704,7 @@ class ResidencyScheduler:
                 )
             )
             _record_private_episode(f"Disposition v{next_ver}", act.after_text, act.encounter_id)
-            return True, f"{resident_id} recorded a disposition revision (v{next_ver}).", None
+            return True, f"{resident_id} recorded a disposition revision (v{next_ver}).", None, {}
 
         if isinstance(act, ProposeTechniqueAction):
             tech_id = f"tech-{resident_id}-t{turn_index}"
@@ -697,7 +723,7 @@ class ResidencyScheduler:
                 )
             )
             _record_private_episode(f"Proposed technique {act.name}", act.instructions, tech_id)
-            return True, f"{resident_id} recorded a private technique ({act.name}).", None
+            return True, f"{resident_id} recorded a private technique ({act.name}).", None, {}
 
         if isinstance(act, RequestSourceAction):
             if not self.spec.collection_path:
@@ -705,6 +731,7 @@ class ResidencyScheduler:
                     False,
                     f"Refused source lookup {act.source_id!r}: no local collection attached.",
                     "source_unavailable",
+                    {},
                 )
             col_path = Path(self.spec.collection_path)
             if not col_path.is_file():
@@ -712,6 +739,7 @@ class ResidencyScheduler:
                     False,
                     f"Refused source lookup {act.source_id!r}: collection file not found.",
                     "source_unavailable",
+                    {},
                 )
             collection = load_collection(col_path)
             identity = mem.get_starting_identity() or {}
@@ -729,6 +757,7 @@ class ResidencyScheduler:
                     False,
                     f"Refused source lookup: {act.source_id!r} not allocated or unavailable.",
                     "source_unavailable",
+                    {},
                 )
             ref = f"{passage['source_id']}#{passage['locator']}"
             _record_private_episode(
@@ -736,7 +765,7 @@ class ResidencyScheduler:
                 passage["text"],
                 source_ref=ref,
             )
-            return True, f"{resident_id} retrieved {ref}.", None
+            return True, f"{resident_id} retrieved {ref}.", None, {}
 
         if isinstance(act, CommissionSpecialistAction):
             if act.desired_medium not in self.spec.permitted_media:
@@ -744,6 +773,7 @@ class ResidencyScheduler:
                     False,
                     f"Refused commission: unpermitted medium {act.desired_medium!r}.",
                     "unpermitted_medium",
+                    {},
                 )
             existing = store.list_commissions(self.run_id)
             open_mine = [
@@ -757,6 +787,7 @@ class ResidencyScheduler:
                     False,
                     "Refused commission: open commission limit reached.",
                     "commission_limit",
+                    {},
                 )
             # Only editions owned by or delivered to parent may be attached
             delivered_ids = {env.work_edition_id for env in inbox if env.work_edition_id}
@@ -773,6 +804,7 @@ class ResidencyScheduler:
                         False,
                         f"Refused commission: edition {eid!r} not accessible to {resident_id}.",
                         "edition_not_accessible",
+                        {},
                     )
                 attached_editions.append(ed)
 
@@ -800,6 +832,7 @@ class ResidencyScheduler:
                 rec.status == "returned",
                 f"{resident_id} commissioned {act.specialty} ({commission_id} -> {rec.status}).",
                 None if rec.status == "returned" else "commission_failed",
+                {"commission_id": commission_id, "status": rec.status},
             )
 
         if isinstance(act, AdmitCommissionAction):
@@ -809,12 +842,14 @@ class ResidencyScheduler:
                     False,
                     f"Refused admission: commission {act.commission_id!r} not owned by {resident_id}.",
                     "commission_not_accessible",
+                    {},
                 )
             if rec.status != "returned":
                 return (
                     False,
                     f"Refused admission: commission {act.commission_id!r} is in status {rec.status!r}.",
                     "commission_invalid_state",
+                    {},
                 )
             rec.status = act.decision
             rec.decision_note = act.public_note
@@ -825,7 +860,12 @@ class ResidencyScheduler:
                     act.public_note or "Declined specialist proposal.",
                     source_ref=rec.commission_id,
                 )
-                return True, f"{resident_id} rejected commission {rec.commission_id}.", None
+                return (
+                    True,
+                    f"{resident_id} rejected commission {rec.commission_id}.",
+                    None,
+                    {"commission_id": rec.commission_id, "decision": act.decision},
+                )
 
             # Admitted: credit parent + specialist on a newly created public WorkEdition
             work_id = f"work-{resident_id}-com-{turn_index}"
@@ -894,10 +934,19 @@ class ResidencyScheduler:
                 note.strip(),
                 source_ref=ed_id,
             )
-            return True, f"{resident_id} admitted commission {rec.commission_id} as {ed_id}.", None
+            return (
+                True,
+                f"{resident_id} admitted commission {rec.commission_id} as {ed_id}.",
+                None,
+                {
+                    "commission_id": rec.commission_id,
+                    "decision": act.decision,
+                    "edition_id": ed_id,
+                },
+            )
 
         if isinstance(act, AbstainAction):
             _record_private_episode("Abstained", act.reason or "No action taken this turn.")
-            return True, f"{resident_id} abstained this turn.", None
+            return True, f"{resident_id} abstained this turn.", None, {}
 
-        return False, f"Unhandled action kind: {act}", "unhandled_action"
+        return False, f"Unhandled action kind: {act}", "unhandled_action", {}
