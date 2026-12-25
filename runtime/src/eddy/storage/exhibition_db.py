@@ -178,6 +178,12 @@ class ExhibitionStore:
                 returned_edition_id TEXT
             );
 
+            CREATE TABLE IF NOT EXISTS run_configs (
+                run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
+                spec_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS exclusions_noted (
                 exclusion_id TEXT PRIMARY KEY,
                 run_id TEXT NOT NULL REFERENCES runs(run_id),
@@ -475,6 +481,56 @@ class ExhibitionStore:
                 ),
             )
 
+    def save_run_config(self, run_id: str, spec_dict: dict[str, Any], created_at: str) -> None:
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO run_configs (run_id, spec_json, created_at)
+                VALUES (?, ?, ?)
+                """,
+                (run_id, json.dumps(spec_dict, sort_keys=True), created_at),
+            )
+
+    def get_run_config(self, run_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT spec_json FROM run_configs WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+        return json.loads(row["spec_json"]) if row else None
+
+    def record_provider_switch(
+        self,
+        *,
+        switch_id: str,
+        run_id: str,
+        scope: str,
+        old_provider: str | None,
+        new_provider: str,
+        effective_at: str,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO provider_switches (
+                    switch_id, run_id, scope, old_provider, new_provider, effective_at, reason
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (switch_id, run_id, scope, old_provider, new_provider, effective_at, reason),
+            )
+        row = self._conn.execute(
+            "SELECT * FROM provider_switches WHERE switch_id = ?",
+            (switch_id,),
+        ).fetchone()
+        return dict(row)
+
+    def list_provider_switches(self, run_id: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM provider_switches WHERE run_id = ? ORDER BY effective_at ASC, rowid ASC",
+            (run_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     # ------------------------------------------------------------------
     # Read-only public projections
     # ------------------------------------------------------------------
@@ -572,6 +628,28 @@ class ExhibitionStore:
         ).fetchall()
         return [self._row_to_envelope(r) for r in rows]
 
+    def list_envelopes_for_recipient(
+        self,
+        recipient_id: str,
+        states: tuple[str, ...] | None = None,
+    ) -> list[Envelope]:
+        if states:
+            placeholders = ", ".join("?" for _ in states)
+            rows = self._conn.execute(
+                f"""
+                SELECT * FROM envelopes
+                WHERE recipient_id = ? AND current_state IN ({placeholders})
+                ORDER BY created_at ASC
+                """,
+                (recipient_id, *states),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM envelopes WHERE recipient_id = ? ORDER BY created_at ASC",
+                (recipient_id,),
+            ).fetchall()
+        return [self._row_to_envelope(r) for r in rows]
+
     def get_exchange_trace(self, envelope_id: str, public_only: bool = True) -> Envelope | None:
         if public_only:
             row = self._conn.execute(
@@ -666,6 +744,7 @@ class ExhibitionStore:
             "envelopes": [env.model_dump(mode="json") for env in self.list_public_envelopes()],
             "events": [ev.model_dump(mode="json") for ev in events],
             "exclusions_noted": [x.model_dump(mode="json") for x in self.list_public_exclusions()],
+            "provider_switches": self.list_provider_switches(run.run_id),
             "last_seq": events[-1].seq if events else 0,
         }
 

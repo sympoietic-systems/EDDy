@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import json
 from pathlib import Path
 
 import uvicorn
@@ -10,6 +12,26 @@ import uvicorn
 from eddy.api.app import create_app
 from eddy.config import EddySettings
 from eddy.fixtures.rehearsal import DEFAULT_REHEARSAL_RUN_ID, seed_erased_line_rehearsal
+from eddy.orchestrator.launch import LaunchSpec, launch_residency
+from eddy.providers.mock import MockProvider
+from eddy.providers.openai_compat import OpenAICompatProvider
+from eddy.providers.router import ProviderRouter
+from eddy.scheduler.runner import ResidencyScheduler
+
+
+def _make_router(settings: EddySettings, provider_override: str | None = None) -> ProviderRouter:
+    providers = {
+        "mock": MockProvider(),
+        "openai_compat": OpenAICompatProvider(
+            base_url=settings.llm_base_url,
+            api_key=settings.llm_api_key,
+            model_id=settings.llm_model,
+            provider_id="openai_compat",
+            locality="local",
+        ),
+    }
+    default_id = provider_override or settings.llm_mode
+    return ProviderRouter(providers=providers, default_provider_id=default_id)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -24,6 +46,32 @@ def main(argv: list[str] | None = None) -> None:
     serve_p.add_argument("--host", default=None, help="Override EDDY_HOST.")
     serve_p.add_argument("--port", type=int, default=None, help="Override EDDY_PORT.")
     serve_p.add_argument("--runs-dir", type=Path, default=None, help="Override EDDY_RUNS_DIR.")
+
+    launch_p = sub.add_parser(
+        "launch", help="Spawn a new residency via the orchestrator LLM and optionally step turns."
+    )
+    launch_p.add_argument("--question", required=True, help="Curatorial invitation question.")
+    launch_p.add_argument("--duration", type=int, default=3600, help="Run duration in seconds.")
+    launch_p.add_argument("--min-residents", type=int, default=2)
+    launch_p.add_argument("--max-residents", type=int, default=4)
+    launch_p.add_argument(
+        "--condition", choices=("contact", "isolated", "solo"), default="contact"
+    )
+    launch_p.add_argument("--provider", choices=("mock", "openai_compat"), default=None)
+    launch_p.add_argument("--steps", type=int, default=0, help="Initial turns to execute.")
+    launch_p.add_argument("--run-id", default=None, help="Optional explicit run ID.")
+    launch_p.add_argument("--runs-dir", type=Path, default=None, help="Override EDDY_RUNS_DIR.")
+
+    step_p = sub.add_parser("step", help="Resume an existing residency and execute turns.")
+    step_p.add_argument("--run-id", required=True)
+    step_p.add_argument("--steps", type=int, default=4)
+    step_p.add_argument("--provider", choices=("mock", "openai_compat"), default=None)
+    step_p.add_argument("--runs-dir", type=Path, default=None, help="Override EDDY_RUNS_DIR.")
+
+    probe_p = sub.add_parser(
+        "probe-llm", help="Check connectivity and models on EDDY_LLM_BASE_URL."
+    )
+    probe_p.add_argument("--base-url", default=None, help="Override EDDY_LLM_BASE_URL.")
 
     args = parser.parse_args(argv)
     settings = EddySettings()
@@ -41,6 +89,63 @@ def main(argv: list[str] | None = None) -> None:
         port = args.port or settings.port
         app = create_app(settings)
         uvicorn.run(app, host=host, port=port)
+        return
+
+    if args.command == "launch":
+        target = args.runs_dir if args.runs_dir is not None else settings.runs_dir
+        router = _make_router(settings, provider_override=args.provider)
+        spec = LaunchSpec(
+            question=args.question,
+            duration_seconds=args.duration,
+            min_residents=args.min_residents,
+            max_residents=args.max_residents,
+            condition=args.condition,
+            run_id=args.run_id,
+        )
+
+        async def _run_launch() -> None:
+            res = await launch_residency(target, spec, router)
+            print(f"Launched run '{res.run_id}' at {res.run_dir}")
+            print(f"Cohort ({len(res.cohort.residents)} residents via {res.provider_id}/{res.model_id}, attempts={res.formation_attempts}):")
+            for r in res.cohort.residents:
+                print(f"  - {r.resident_id} ({r.name}): {r.practice}")
+            print(f"Blind spot: {res.cohort.blind_spot}")
+            if args.steps > 0:
+                sched = ResidencyScheduler.resume(Path(res.run_dir), router)
+                outcomes = await sched.run_steps(args.steps)
+                print(f"Executed {len(outcomes)} turn(s):")
+                for o in outcomes:
+                    status = "OK" if o.accepted else "REJECTED"
+                    print(f"  [W{o.wave} T{o.turn_index} {status}] {o.summary}")
+
+        asyncio.run(_run_launch())
+        return
+
+    if args.command == "step":
+        target = args.runs_dir if args.runs_dir is not None else settings.runs_dir
+        run_dir = Path(target) / args.run_id
+        router = _make_router(settings, provider_override=args.provider)
+
+        async def _run_step() -> None:
+            sched = ResidencyScheduler.resume(run_dir, router)
+            outcomes = await sched.run_steps(args.steps)
+            print(f"Executed {len(outcomes)} turn(s) in '{args.run_id}':")
+            for o in outcomes:
+                status = "OK" if o.accepted else "REJECTED"
+                print(f"  [W{o.wave} T{o.turn_index} {status}] {o.summary}")
+
+        asyncio.run(_run_step())
+        return
+
+    if args.command == "probe-llm":
+        base_url = args.base_url or settings.llm_base_url
+        adapter = OpenAICompatProvider(
+            base_url=base_url,
+            api_key=settings.llm_api_key,
+            model_id=settings.llm_model,
+        )
+        result = asyncio.run(adapter.healthcheck())
+        print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":

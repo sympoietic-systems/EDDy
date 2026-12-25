@@ -1,0 +1,241 @@
+"""Scratch-built 6k-token turn context assembler enforcing strict resident isolation."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from eddy.models import Envelope, WorkEdition
+from eddy.providers.base import LLMMessage
+from eddy.storage.resident_db import ResidentMemoryStore
+
+_TURN_SYSTEM_PROMPT = """RESIDENT_TURN
+You are one autonomous resident in EDDY (Enacted Dialogue Dynamics).
+You have access ONLY to your own private history, starting identity, allocated materials, and addressed incoming envelopes. You cannot see the exhibition archive or other residents' private memories.
+
+Return STRICT JSON matching:
+{
+  "action": { "kind": "...", ... },
+  "private_note": "optional private reflection stored only in your own memory"
+}
+Allowed action kinds:
+- make_work (title, medium, text_body, marks, template_id, public_note, release_public)
+- revise_work (parent_edition_id, title, medium, text_body, marks, envelope_id, public_note, release_public)
+- send_envelope (recipient_id, envelope_type, statement, work_edition_id, reply_to_envelope_id) [Wave 2+ & contact mode only]
+- inspect_envelope (envelope_id, decision: inspected|cited|declined, response_note)
+- update_belief (belief_id, proposition, status, scope, opposing_note)
+- update_disposition (before_text, after_text, encounter_id)
+- propose_technique (name, instructions, failure_cases, adopted)
+- abstain (reason)"""
+
+
+def _est_tokens(text: str) -> int:
+    return max((len(text) + 3) // 4, 1)
+
+
+def _trim_text(text: str, max_tokens: int) -> str:
+    max_chars = max_tokens * 4
+    if len(text) <= max_chars:
+        return text
+    return text[: max(max_chars - 3, 0)] + "..."
+
+
+class AssembledContext(BaseModel):
+    """Budgeted turn prompt with full accounting of included/excluded refs."""
+
+    messages: list[LLMMessage]
+    token_estimate: int
+    budget_tokens: int
+    included_refs: list[str] = Field(default_factory=list)
+    excluded_refs: list[str] = Field(default_factory=list)
+    selected_envelope_ids: list[str] = Field(default_factory=list)
+
+
+def assemble_turn_context(
+    *,
+    resident_id: str,
+    question: str,
+    condition: str,
+    permitted_media: list[str],
+    wave: int,
+    turn_index: int,
+    peer_ids: list[str],
+    mem: ResidentMemoryStore,
+    own_editions: list[WorkEdition],
+    inbox_envelopes: list[Envelope],
+    budget_tokens: int = 6000,
+) -> AssembledContext:
+    """Build one resident's turn context strictly from scratch within ``budget_tokens``."""
+    included_refs: list[str] = []
+    excluded_refs: list[str] = []
+
+    # Per-section token caps modeled on docs/09-memory-and-exchange.md
+    cap_rules = 700
+    cap_identity = 600
+    cap_recent_work = 1300
+    cap_episodes = 1000
+    cap_techniques = 700
+    cap_inbox = 500
+
+    system_text = _trim_text(_TURN_SYSTEM_PROMPT, cap_rules)
+    used_tokens = _est_tokens(system_text)
+
+    identity = mem.get_starting_identity() or {"resident_id": resident_id, "question": question}
+    material_allocation = list(identity.get("material_allocation") or [])
+    beliefs = mem.list_beliefs()
+    id_block: dict[str, Any] = {
+        "practice": identity.get("practice"),
+        "disposition_summary": identity.get("disposition_summary"),
+        "provisional_assumption": identity.get("provisional_assumption"),
+        "first_independent_move": identity.get("first_independent_move"),
+        "beliefs": [],
+    }
+    id_budget_rem = cap_identity - _est_tokens(json.dumps(id_block))
+    for b in beliefs:
+        item = {
+            "belief_id": b.belief_id,
+            "proposition": b.proposition,
+            "status": b.status,
+            "opposing_note": b.opposing_note,
+        }
+        cost = _est_tokens(json.dumps(item))
+        if cost <= id_budget_rem:
+            id_block["beliefs"].append(item)
+            id_budget_rem -= cost
+            included_refs.append(b.belief_id)
+        else:
+            excluded_refs.append(b.belief_id)
+
+    # Recent own editions (newest first for packing, reversed for chronological reading)
+    ed_items: list[dict[str, Any]] = []
+    work_rem = cap_recent_work
+    for ed in reversed(own_editions):
+        item = {
+            "edition_id": ed.edition_id,
+            "work_id": ed.work_id,
+            "title": ed.title,
+            "medium": ed.medium,
+            "template_id": ed.template_id,
+            "public_note": _trim_text(ed.public_note, 80),
+        }
+        cost = _est_tokens(json.dumps(item))
+        if cost <= work_rem:
+            ed_items.append(item)
+            work_rem -= cost
+            included_refs.append(ed.edition_id)
+        else:
+            excluded_refs.append(ed.edition_id)
+    ed_items.reverse()
+
+    # Eligible private episodes (excludes tombstoned/forgotten automatically)
+    ep_items: list[dict[str, Any]] = []
+    ep_rem = cap_episodes
+    for ep in reversed(mem.list_eligible_episodes()):
+        item = {
+            "episode_id": ep.episode_id,
+            "title": ep.title,
+            "content": _trim_text(ep.content, 160),
+            "created_at": ep.created_at,
+        }
+        cost = _est_tokens(json.dumps(item))
+        if cost <= ep_rem:
+            ep_items.append(item)
+            ep_rem -= cost
+            included_refs.append(ep.episode_id)
+        else:
+            excluded_refs.append(ep.episode_id)
+    ep_items.reverse()
+
+    # Private techniques (never global)
+    tech_items: list[dict[str, Any]] = []
+    tech_rem = cap_techniques
+    for tech in mem.list_techniques():
+        item = {
+            "technique_id": tech.technique_id,
+            "name": tech.name,
+            "instructions": _trim_text(tech.instructions, 120),
+            "adopted": tech.adopted,
+            "failure_cases": tech.failure_cases[:2],
+        }
+        cost = _est_tokens(json.dumps(item))
+        if cost <= tech_rem:
+            tech_items.append(item)
+            tech_rem -= cost
+            included_refs.append(tech.technique_id)
+        else:
+            excluded_refs.append(tech.technique_id)
+
+    # Incoming addressed envelopes (at most 2, capped to 500 tokens)
+    inbox_items: list[dict[str, Any]] = []
+    selected_env_ids: list[str] = []
+    inbox_rem = cap_inbox
+    for env in inbox_envelopes:
+        if len(inbox_items) >= 2:
+            excluded_refs.append(env.envelope_id)
+            continue
+        item = {
+            "envelope_id": env.envelope_id,
+            "sender_id": env.sender_id,
+            "envelope_type": env.envelope_type,
+            "statement": _trim_text(env.statement, 150),
+            "work_edition_id": env.work_edition_id,
+            "current_state": env.current_state,
+        }
+        cost = _est_tokens(json.dumps(item))
+        if cost <= inbox_rem:
+            inbox_items.append(item)
+            selected_env_ids.append(env.envelope_id)
+            included_refs.append(env.envelope_id)
+            inbox_rem -= cost
+        else:
+            excluded_refs.append(env.envelope_id)
+
+    payload: dict[str, Any] = {
+        "resident_id": resident_id,
+        "question": question,
+        "condition": condition,
+        "permitted_media": permitted_media,
+        "wave": wave,
+        "turn_index": turn_index,
+        "material_allocation": material_allocation,
+        "peer_ids": peer_ids if (wave >= 2 and condition == "contact") else [],
+        "identity": id_block,
+        "own_editions": ed_items,
+        "episodes": ep_items,
+        "techniques": tech_items,
+        "inbox": inbox_items,
+    }
+    user_text = json.dumps(payload, separators=(",", ":"))
+
+    # Final hard ceiling guard
+    total_tokens = used_tokens + _est_tokens(user_text)
+    if total_tokens > budget_tokens:
+        # Progressively drop oldest episodes then techniques
+        while total_tokens > budget_tokens and payload["episodes"]:
+            dropped = payload["episodes"].pop(0)
+            excluded_refs.append(dropped["episode_id"])
+            if dropped["episode_id"] in included_refs:
+                included_refs.remove(dropped["episode_id"])
+            user_text = json.dumps(payload, separators=(",", ":"))
+            total_tokens = used_tokens + _est_tokens(user_text)
+        while total_tokens > budget_tokens and payload["techniques"]:
+            dropped = payload["techniques"].pop(0)
+            excluded_refs.append(dropped["technique_id"])
+            if dropped["technique_id"] in included_refs:
+                included_refs.remove(dropped["technique_id"])
+            user_text = json.dumps(payload, separators=(",", ":"))
+            total_tokens = used_tokens + _est_tokens(user_text)
+
+    return AssembledContext(
+        messages=[
+            LLMMessage(role="system", content=system_text),
+            LLMMessage(role="user", content=user_text),
+        ],
+        token_estimate=total_tokens,
+        budget_tokens=budget_tokens,
+        included_refs=included_refs,
+        excluded_refs=excluded_refs,
+        selected_envelope_ids=selected_env_ids,
+    )

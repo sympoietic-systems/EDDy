@@ -11,11 +11,40 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
 from eddy.config import EddySettings
 from eddy.fixtures.rehearsal import DEFAULT_REHEARSAL_RUN_ID, seed_erased_line_rehearsal
 from eddy.media.marks import compare_editions, render_marks_svg
+from eddy.orchestrator.launch import CohortFormationError, LaunchSpec, launch_residency
+from eddy.providers.mock import MockProvider
+from eddy.providers.openai_compat import OpenAICompatProvider
+from eddy.providers.router import ProviderRouter
+from eddy.scheduler.runner import ResidencyScheduler
 from eddy.storage.exhibition_db import ExhibitionStore
+
+
+class ProviderSwitchPayload(BaseModel):
+    scope: str = "default"
+    new_provider: str
+    reason: str = ""
+
+
+def _build_router(cfg: EddySettings, provider_override: str | None = None) -> ProviderRouter:
+    providers = {
+        "mock": MockProvider(),
+        "openai_compat": OpenAICompatProvider(
+            base_url=cfg.llm_base_url,
+            api_key=cfg.llm_api_key,
+            model_id=cfg.llm_model,
+            provider_id="openai_compat",
+            locality="local",
+        ),
+    }
+    default_id = provider_override or cfg.llm_mode
+    if default_id not in providers:
+        raise HTTPException(status_code=400, detail=f"Unknown provider {default_id!r}.")
+    return ProviderRouter(providers=providers, default_provider_id=default_id)
 
 
 def _resolve_run_dir(runs_dir: Path, run_id: str) -> Path:
@@ -214,5 +243,77 @@ def create_app(settings: EddySettings | None = None) -> FastAPI:
         run_dir = _resolve_run_dir(runs_dir, run_id)
         with ExhibitionStore(run_dir) as store:
             return store.get_operator_audit()
+
+    @app.post("/operator/runs/launch", dependencies=[Depends(_require_operator)])
+    async def operator_launch_run(
+        spec: LaunchSpec,
+        provider: str | None = Query(default=None),
+        initial_steps: int = Query(default=0, ge=0, le=100),
+    ) -> dict:
+        router = _build_router(cfg, provider_override=provider)
+        try:
+            result = await launch_residency(runs_dir, spec, router)
+        except CohortFormationError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": str(exc),
+                    "violations": exc.violations,
+                    "attempts": exc.attempts,
+                },
+            ) from exc
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        outcomes: list[dict] = []
+        if initial_steps > 0:
+            scheduler = ResidencyScheduler.resume(Path(result.run_dir), router)
+            step_results = await scheduler.run_steps(initial_steps)
+            outcomes = [o.model_dump(mode="json") for o in step_results]
+
+        return {
+            "launch": result.model_dump(mode="json"),
+            "steps": outcomes,
+        }
+
+    @app.post("/operator/runs/{run_id}/step", dependencies=[Depends(_require_operator)])
+    async def operator_step_run(
+        run_id: str,
+        steps: int = Query(default=1, ge=1, le=100),
+        provider: str | None = Query(default=None),
+    ) -> dict:
+        run_dir = _resolve_run_dir(runs_dir, run_id)
+        router = _build_router(cfg, provider_override=provider)
+        scheduler = ResidencyScheduler.resume(run_dir, router)
+        outcomes = await scheduler.run_steps(steps)
+        with ExhibitionStore(run_dir) as store:
+            run = store.get_run(run_id)
+            status = run.status if run else "unknown"
+        return {
+            "run_id": run_id,
+            "status": status,
+            "steps": [o.model_dump(mode="json") for o in outcomes],
+        }
+
+    @app.post("/operator/runs/{run_id}/provider-switch", dependencies=[Depends(_require_operator)])
+    def operator_provider_switch(
+        run_id: str,
+        payload: ProviderSwitchPayload,
+    ) -> dict:
+        run_dir = _resolve_run_dir(runs_dir, run_id)
+        router = _build_router(cfg)
+        if payload.new_provider not in router.providers:
+            raise HTTPException(
+                status_code=400, detail=f"Unknown provider {payload.new_provider!r}."
+            )
+        with ExhibitionStore(run_dir) as store:
+            switch_row = router.record_switch(
+                store,
+                run_id,
+                scope=payload.scope,
+                new_provider_id=payload.new_provider,
+                reason=payload.reason,
+            )
+        return {"switched": True, "switch": switch_row}
 
     return app

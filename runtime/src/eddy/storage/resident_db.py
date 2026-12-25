@@ -183,6 +183,38 @@ class ResidentMemoryStore:
         row = self._conn.execute("SELECT portrait_json FROM starting_identity").fetchone()
         return json.loads(row["portrait_json"]) if row else None
 
+    def list_dispositions(self) -> list[DispositionVersion]:
+        rows = self._conn.execute(
+            "SELECT * FROM dispositions ORDER BY version ASC"
+        ).fetchall()
+        return [DispositionVersion(**dict(r)) for r in rows]
+
+    def list_beliefs(self) -> list[BeliefRecord]:
+        rows = self._conn.execute(
+            "SELECT * FROM beliefs ORDER BY updated_at DESC, belief_id ASC"
+        ).fetchall()
+        return [BeliefRecord(**dict(r)) for r in rows]
+
+    def list_techniques(self) -> list[TechniqueRecord]:
+        rows = self._conn.execute(
+            "SELECT * FROM techniques ORDER BY created_at ASC, technique_id ASC"
+        ).fetchall()
+        return [
+            TechniqueRecord(
+                technique_id=r["technique_id"],
+                run_id=r["run_id"],
+                resident_id=r["resident_id"],
+                name=r["name"],
+                version=r["version"],
+                instructions=r["instructions"],
+                provenance=r["provenance"],
+                failure_cases=json.loads(r["failure_cases_json"]),
+                adopted=bool(r["adopted"]),
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]
+
     def record_disposition(self, version: DispositionVersion) -> None:
         self._assert_owner(version.run_id, version.resident_id)
         with self._conn:
