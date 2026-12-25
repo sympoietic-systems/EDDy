@@ -217,6 +217,7 @@ class Envelope(BaseModel):
     reply_to_envelope_id: str | None = None
     relay_permitted: bool = False
     visibility: Visibility = "public"
+    technique_payload: dict[str, Any] | None = None
     transitions: list[EnvelopeTransition] = Field(default_factory=list)
 
 

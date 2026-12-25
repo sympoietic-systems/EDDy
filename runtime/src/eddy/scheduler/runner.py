@@ -32,10 +32,12 @@ from eddy.providers.router import ProviderRouter
 from eddy.scheduler.actions import (
     AbstainAction,
     AdmitCommissionAction,
+    AdoptTechniqueAction,
     CommissionSpecialistAction,
     InspectEnvelopeAction,
     MakeWorkAction,
     ProposeTechniqueAction,
+    RecallMemoryAction,
     RequestSourceAction,
     ReviseWorkAction,
     SendEnvelopeAction,
@@ -346,6 +348,7 @@ class ResidencyScheduler:
                 self.run_dir, self.run_id, resident_id
             ) as mem:
                 extra_payload: dict[str, object] = {}
+                consolidated_summary_id: str | None = None
                 if decision is not None:
                     action_kind = decision.action.kind
                     accepted, summary, error_msg, extra_payload = await self._apply_action(
@@ -359,6 +362,13 @@ class ResidencyScheduler:
                         decision=decision,
                         inbox=inbox,
                     )
+                    if accepted:
+                        consolidated = mem.consolidate_episodes(
+                            f"sum-{resident_id}-t{turn_index:04d}",
+                            max_episodes=4,
+                        )
+                        if consolidated is not None:
+                            consolidated_summary_id = consolidated["summary_id"]
                 else:
                     summary = f"{resident_id} turn {turn_index} failed: {error_msg}"
 
@@ -408,6 +418,7 @@ class ResidencyScheduler:
                         "completion_tokens": completion_tokens,
                         "finish_reason": finish_reason,
                         "repair_attempts": repair_attempts,
+                        "consolidated_summary_id": consolidated_summary_id,
                         "error": error_msg,
                     },
                 )
@@ -620,6 +631,30 @@ class ResidencyScheduler:
                     "unknown_recipient",
                     {},
                 )
+            technique_payload: dict[str, object] | None = None
+            if act.technique_id is not None:
+                if act.envelope_type != "teach":
+                    return (
+                        False,
+                        "Refused envelope: technique_id may only be attached to teach envelopes.",
+                        "technique_requires_teach",
+                        {},
+                    )
+                tech = mem.get_technique(act.technique_id)
+                if tech is None:
+                    return (
+                        False,
+                        f"Refused envelope: technique {act.technique_id!r} not found in private memory.",
+                        "technique_not_found",
+                        {},
+                    )
+                technique_payload = {
+                    "source_technique_id": tech.technique_id,
+                    "name": tech.name,
+                    "version": tech.version,
+                    "instructions": tech.instructions,
+                    "failure_cases": list(tech.failure_cases),
+                }
             env_id = f"env-{self.run_id}-{turn_index:04d}-{uuid.uuid4().hex[:4]}"
             store.create_envelope(
                 Envelope(
@@ -634,6 +669,7 @@ class ResidencyScheduler:
                     work_edition_id=act.work_edition_id,
                     reply_to_envelope_id=act.reply_to_envelope_id,
                     visibility="public",
+                    technique_payload=technique_payload,
                 ),
                 initial_note=f"Queued by {resident_id}.",
             )
@@ -662,6 +698,26 @@ class ResidencyScheduler:
                     {},
                 )
             store.advance_envelope(act.envelope_id, act.decision, ts, act.response_note)
+            if (
+                act.decision in ("inspected", "cited")
+                and env.envelope_type == "teach"
+                and env.technique_payload
+            ):
+                tp = env.technique_payload
+                mem.upsert_technique(
+                    TechniqueRecord(
+                        technique_id=f"tech-{resident_id}-from-{env.envelope_id}",
+                        run_id=self.run_id,
+                        resident_id=resident_id,
+                        name=str(tp.get("name") or "received_technique"),
+                        version=1,
+                        instructions=str(tp.get("instructions") or ""),
+                        provenance=f"teach:{env.envelope_id}:from:{env.sender_id}",
+                        failure_cases=list(tp.get("failure_cases") or []),
+                        adopted=False,
+                        created_at=ts,
+                    )
+                )
             _record_private_episode(
                 f"Envelope {act.envelope_id} -> {act.decision}",
                 act.response_note or env.statement,
@@ -724,6 +780,62 @@ class ResidencyScheduler:
             )
             _record_private_episode(f"Proposed technique {act.name}", act.instructions, tech_id)
             return True, f"{resident_id} recorded a private technique ({act.name}).", None, {}
+
+        if isinstance(act, RecallMemoryAction):
+            hits = mem.search_episodes(act.query, limit=act.limit)
+            hit_summary = (
+                f"Found {len(hits)} matching episode(s): "
+                + ", ".join(f"{h.episode_id} ({h.title})" for h in hits)
+                if hits
+                else "Found 0 matching episodes."
+            )
+            _record_private_episode(f"Recalled memory: {act.query}", hit_summary)
+            return (
+                True,
+                f"{resident_id} searched private memory ({len(hits)} hit(s)).",
+                None,
+                {"recall_hits": len(hits)},
+            )
+
+        if isinstance(act, AdoptTechniqueAction):
+            tech = mem.get_technique(act.technique_id)
+            if tech is None:
+                return (
+                    False,
+                    f"Refused adoption: technique {act.technique_id!r} not found.",
+                    "technique_not_found",
+                    {},
+                )
+            ed = store.get_work_edition(act.evidence_edition_id, public_only=False)
+            if ed is None or ed.resident_id != resident_id:
+                return (
+                    False,
+                    f"Refused adoption: edition {act.evidence_edition_id!r} not owned by {resident_id}.",
+                    "evidence_edition_not_owned",
+                    {},
+                )
+            updated_cases = list(tech.failure_cases)
+            if act.updated_limits.strip():
+                updated_cases.append(act.updated_limits.strip())
+            updated = tech.model_copy(
+                update={
+                    "adopted": True,
+                    "version": tech.version + 1,
+                    "failure_cases": updated_cases,
+                }
+            )
+            mem.upsert_technique(updated)
+            _record_private_episode(
+                f"Adopted technique {updated.name} (v{updated.version})",
+                f"Validated on own edition {ed.edition_id}.",
+                source_ref=ed.edition_id,
+            )
+            return (
+                True,
+                f"{resident_id} adopted a private technique (v{updated.version}) after trial on {ed.edition_id}.",
+                None,
+                {"evidence_edition_id": ed.edition_id},
+            )
 
         if isinstance(act, RequestSourceAction):
             if not self.spec.collection_path:

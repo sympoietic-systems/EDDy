@@ -43,6 +43,7 @@ class SendEnvelopeAction(BaseModel):
     statement: str = Field(min_length=1)
     work_edition_id: str | None = None
     reply_to_envelope_id: str | None = None
+    technique_id: str | None = None
 
 
 class InspectEnvelopeAction(BaseModel):
@@ -74,6 +75,19 @@ class ProposeTechniqueAction(BaseModel):
     instructions: str
     failure_cases: list[str] = Field(default_factory=list)
     adopted: bool = False
+
+
+class RecallMemoryAction(BaseModel):
+    kind: Literal["recall_memory"] = "recall_memory"
+    query: str = Field(min_length=1)
+    limit: int = Field(default=5, ge=1, le=20)
+
+
+class AdoptTechniqueAction(BaseModel):
+    kind: Literal["adopt_technique"] = "adopt_technique"
+    technique_id: str = Field(min_length=1)
+    evidence_edition_id: str = Field(min_length=1)
+    updated_limits: str = ""
 
 
 class RequestSourceAction(BaseModel):
@@ -113,6 +127,8 @@ TurnAction = Annotated[
     | UpdateBeliefAction
     | UpdateDispositionAction
     | ProposeTechniqueAction
+    | RecallMemoryAction
+    | AdoptTechniqueAction
     | RequestSourceAction
     | CommissionSpecialistAction
     | AdmitCommissionAction

@@ -159,6 +159,11 @@ class ExhibitionStore:
                 note TEXT NOT NULL DEFAULT ''
             );
 
+            CREATE TABLE IF NOT EXISTS envelope_attachments (
+                envelope_id TEXT PRIMARY KEY REFERENCES envelopes(envelope_id),
+                technique_json TEXT
+            );
+
             CREATE TABLE IF NOT EXISTS provider_switches (
                 switch_id TEXT PRIMARY KEY,
                 run_id TEXT NOT NULL REFERENCES runs(run_id),
@@ -449,6 +454,14 @@ class ExhibitionStore:
                     """,
                     (envelope.envelope_id, envelope.current_state, envelope.created_at, initial_note),
                 )
+                if envelope.technique_payload is not None:
+                    self._conn.execute(
+                        """
+                        INSERT OR REPLACE INTO envelope_attachments (envelope_id, technique_json)
+                        VALUES (?, ?)
+                        """,
+                        (envelope.envelope_id, json.dumps(envelope.technique_payload, sort_keys=True)),
+                    )
         stored = self.get_exchange_trace(envelope.envelope_id, public_only=False)
         assert stored is not None
         return stored
@@ -912,6 +925,15 @@ class ExhibitionStore:
             EnvelopeTransition(state=t["state"], timestamp=t["timestamp"], note=t["note"])
             for t in trans_rows
         ]
+        att_row = self._conn.execute(
+            "SELECT technique_json FROM envelope_attachments WHERE envelope_id = ?",
+            (row["envelope_id"],),
+        ).fetchone()
+        technique_payload = (
+            json.loads(att_row["technique_json"])
+            if (att_row and att_row["technique_json"])
+            else None
+        )
         return Envelope(
             envelope_id=row["envelope_id"],
             run_id=row["run_id"],
@@ -926,5 +948,6 @@ class ExhibitionStore:
             reply_to_envelope_id=row["reply_to_envelope_id"],
             relay_permitted=bool(row["relay_permitted"]),
             visibility=row["visibility"],
+            technique_payload=technique_payload,
             transitions=transitions,
         )

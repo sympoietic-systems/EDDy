@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -23,11 +24,13 @@ Return STRICT JSON matching:
 Allowed action kinds:
 - make_work (title, medium, text_body, marks, template_id, public_note, release_public)
 - revise_work (parent_edition_id, title, medium, text_body, marks, envelope_id, public_note, release_public)
-- send_envelope (recipient_id, envelope_type, statement, work_edition_id, reply_to_envelope_id) [Wave 2+ & contact mode only]
+- send_envelope (recipient_id, envelope_type, statement, work_edition_id, reply_to_envelope_id, technique_id) [Wave 2+ & contact mode only; technique_id requires envelope_type="teach"]
 - inspect_envelope (envelope_id, decision: inspected|cited|declined, response_note)
 - update_belief (belief_id, proposition, status, scope, opposing_note)
 - update_disposition (before_text, after_text, encounter_id)
 - propose_technique (name, instructions, failure_cases, adopted)
+- recall_memory (query, limit) [searches your own eligible private episodes via FTS5]
+- adopt_technique (technique_id, evidence_edition_id, updated_limits) [requires an edition you own]
 - request_source (source_id, locator, query_note)
 - commission_specialist (specialty, brief, attached_edition_ids, desired_medium)
 - admit_commission (commission_id, decision: admitted|rejected, public_title, public_note, adopt_technique)
@@ -38,6 +41,42 @@ Work payload rules:
 - If medium is "structured_marks": marks MUST be a JSON object (never a string or list), e.g.:
   {"width":800,"height":500,"template_id":"sheet-a4-margin-v1","margin_band":[340,400],"operations":[{"op_id":"op-1","kind":"field_lines","params":{"count":16,"x0":72,"x1":728,"y0":80,"y1":420}},{"op_id":"op-2","kind":"band_remove","params":{"x0":340,"x1":400,"y0":70,"y1":430}}]}
   Valid operations[].kind: field_lines, stroke, band_remove, detour, cut, gap, overlay, annotation."""
+
+
+_STOPWORDS = frozenset(
+    {
+        "about",
+        "after",
+        "before",
+        "being",
+        "between",
+        "could",
+        "other",
+        "should",
+        "their",
+        "there",
+        "these",
+        "those",
+        "through",
+        "under",
+        "where",
+        "which",
+        "while",
+        "would",
+    }
+)
+
+
+def _extract_recall_keywords(text: str, max_keywords: int = 6) -> list[str]:
+    seen: set[str] = set()
+    keywords: list[str] = []
+    for tok in re.findall(r"[a-zA-Z0-9]+", text.lower()):
+        if len(tok) < 5 or tok in _STOPWORDS or tok in seen:
+            continue
+        seen.add(tok)
+        keywords.append(tok)
+    keywords.sort(key=len, reverse=True)
+    return keywords[:max_keywords]
 
 
 def _est_tokens(text: str) -> int:
@@ -85,6 +124,7 @@ def assemble_turn_context(
     cap_identity = 600
     cap_recent_work = 1300
     cap_episodes = 1000
+    cap_summaries = 400
     cap_techniques = 700
     cap_inbox = 500
 
@@ -139,9 +179,28 @@ def assemble_turn_context(
     ed_items.reverse()
 
     # Eligible private episodes (excludes tombstoned/forgotten automatically)
-    ep_items: list[dict[str, Any]] = []
+    # Prioritize targeted FTS5 recall from top incoming envelope or run question.
+    recall_seed = inbox_envelopes[0].statement if inbox_envelopes else question
+    recalled_eps: list[Any] = []
+    recalled_ids: set[str] = set()
+    for kw in _extract_recall_keywords(recall_seed):
+        if len(recalled_eps) >= 3:
+            break
+        for hit in mem.search_episodes(kw, limit=3):
+            if hit.episode_id not in recalled_ids:
+                recalled_ids.add(hit.episode_id)
+                recalled_eps.append(hit)
+                if len(recalled_eps) >= 3:
+                    break
+
+    all_eligible_eps = mem.list_eligible_episodes()
+    ordered_candidates = list(recalled_eps) + [
+        ep for ep in reversed(all_eligible_eps) if ep.episode_id not in recalled_ids
+    ]
+
+    selected_eps: list[tuple[str, dict[str, Any]]] = []
     ep_rem = cap_episodes
-    for ep in reversed(mem.list_eligible_episodes()):
+    for ep in ordered_candidates:
         item = {
             "episode_id": ep.episode_id,
             "title": ep.title,
@@ -150,12 +209,32 @@ def assemble_turn_context(
         }
         cost = _est_tokens(json.dumps(item))
         if cost <= ep_rem:
-            ep_items.append(item)
+            selected_eps.append((ep.created_at, item))
             ep_rem -= cost
             included_refs.append(ep.episode_id)
         else:
             excluded_refs.append(ep.episode_id)
-    ep_items.reverse()
+    selected_eps.sort(key=lambda pair: (pair[0], pair[1]["episode_id"]))
+    ep_items = [pair[1] for pair in selected_eps]
+
+    # Non-stale consolidated summaries (never includes tombstoned episodes)
+    summary_items: list[dict[str, Any]] = []
+    summary_rem = cap_summaries
+    for summary in reversed(mem.list_fresh_summaries()):
+        item = {
+            "summary_id": summary["summary_id"],
+            "source_episode_ids": summary["source_episode_ids"],
+            "text": _trim_text(summary["text"], 160),
+            "updated_at": summary["updated_at"],
+        }
+        cost = _est_tokens(json.dumps(item))
+        if cost <= summary_rem:
+            summary_items.append(item)
+            summary_rem -= cost
+            included_refs.append(summary["summary_id"])
+        else:
+            excluded_refs.append(summary["summary_id"])
+    summary_items.reverse()
 
     # Private techniques (never global)
     tech_items: list[dict[str, Any]] = []
@@ -201,6 +280,8 @@ def assemble_turn_context(
         else:
             excluded_refs.append(env.envelope_id)
 
+    contact_open = wave >= 2 and condition == "contact"
+    reachable_peers = peer_ids if contact_open else []
     payload: dict[str, Any] = {
         "resident_id": resident_id,
         "question": question,
@@ -209,9 +290,18 @@ def assemble_turn_context(
         "wave": wave,
         "turn_index": turn_index,
         "material_allocation": material_allocation,
-        "peer_ids": peer_ids if (wave >= 2 and condition == "contact") else [],
+        "peer_ids": reachable_peers,
+        "contact_window": {
+            "open": contact_open,
+            "reachable_peers": reachable_peers,
+            "note": (
+                "Exchange is optional; you may send an offer, challenge, request, "
+                "or teach envelope, or continue working alone."
+            ),
+        },
         "identity": id_block,
         "own_editions": ed_items,
+        "summaries": summary_items,
         "episodes": ep_items,
         "techniques": tech_items,
         "inbox": inbox_items,
@@ -221,7 +311,7 @@ def assemble_turn_context(
     # Final hard ceiling guard
     total_tokens = used_tokens + _est_tokens(user_text)
     if total_tokens > budget_tokens:
-        # Progressively drop oldest episodes then techniques
+        # Progressively drop oldest episodes, then techniques, then summaries
         while total_tokens > budget_tokens and payload["episodes"]:
             dropped = payload["episodes"].pop(0)
             excluded_refs.append(dropped["episode_id"])
@@ -234,6 +324,13 @@ def assemble_turn_context(
             excluded_refs.append(dropped["technique_id"])
             if dropped["technique_id"] in included_refs:
                 included_refs.remove(dropped["technique_id"])
+            user_text = json.dumps(payload, separators=(",", ":"))
+            total_tokens = used_tokens + _est_tokens(user_text)
+        while total_tokens > budget_tokens and payload["summaries"]:
+            dropped = payload["summaries"].pop(0)
+            excluded_refs.append(dropped["summary_id"])
+            if dropped["summary_id"] in included_refs:
+                included_refs.remove(dropped["summary_id"])
             user_text = json.dumps(payload, separators=(",", ":"))
             total_tokens = used_tokens + _est_tokens(user_text)
 

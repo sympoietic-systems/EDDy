@@ -215,6 +215,26 @@ class ResidentMemoryStore:
             for r in rows
         ]
 
+    def get_technique(self, technique_id: str) -> TechniqueRecord | None:
+        row = self._conn.execute(
+            "SELECT * FROM techniques WHERE technique_id = ?",
+            (technique_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return TechniqueRecord(
+            technique_id=row["technique_id"],
+            run_id=row["run_id"],
+            resident_id=row["resident_id"],
+            name=row["name"],
+            version=row["version"],
+            instructions=row["instructions"],
+            provenance=row["provenance"],
+            failure_cases=json.loads(row["failure_cases_json"]),
+            adopted=bool(row["adopted"]),
+            created_at=row["created_at"],
+        )
+
     def record_disposition(self, version: DispositionVersion) -> None:
         self._assert_owner(version.run_id, version.resident_id)
         with self._conn:
@@ -393,6 +413,66 @@ class ResidentMemoryStore:
             "updated_at": row["updated_at"],
         }
 
+    def list_fresh_summaries(self) -> list[dict[str, Any]]:
+        """Return non-stale summaries that reference no tombstoned episodes."""
+        rows = self._conn.execute(
+            "SELECT * FROM summaries WHERE stale = 0 ORDER BY updated_at ASC, summary_id ASC"
+        ).fetchall()
+        tombstoned = {
+            r["episode_id"]
+            for r in self._conn.execute("SELECT episode_id FROM exclusion_tombstones").fetchall()
+        }
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            src_ids = json.loads(row["source_episode_ids_json"])
+            if any(ep_id in tombstoned for ep_id in src_ids):
+                continue
+            results.append(
+                {
+                    "summary_id": row["summary_id"],
+                    "source_episode_ids": src_ids,
+                    "text": row["text"],
+                    "stale": False,
+                    "updated_at": row["updated_at"],
+                }
+            )
+        return results
+
+    def consolidate_episodes(
+        self,
+        summary_id: str,
+        max_episodes: int = 4,
+    ) -> dict[str, Any] | None:
+        """Synthesize oldest un-summarized eligible episodes into a factual summary."""
+        if max_episodes <= 0:
+            return None
+        eligible = self.list_eligible_episodes()
+        covered: set[str] = set()
+        for summary in self.list_fresh_summaries():
+            covered.update(summary["source_episode_ids"])
+        unsummarized = [ep for ep in eligible if ep.episode_id not in covered]
+        if len(unsummarized) < max_episodes:
+            return None
+        batch = unsummarized[:max_episodes]
+        lines: list[str] = []
+        for ep in batch:
+            snippet = ep.content.replace("\n", " ").strip()
+            if len(snippet) > 120:
+                snippet = snippet[:117] + "..."
+            meta_parts = [ep.created_at]
+            if ep.source_ref:
+                meta_parts.append(f"ref={ep.source_ref}")
+            if ep.tags:
+                meta_parts.append("tags=" + ",".join(ep.tags))
+            lines.append(f"- {ep.title} ({'; '.join(meta_parts)}): {snippet}")
+        text = "Consolidated episodes:\n" + "\n".join(lines)
+        self.save_summary(
+            summary_id=summary_id,
+            source_episode_ids=[ep.episode_id for ep in batch],
+            text=text,
+        )
+        return self.get_summary(summary_id)
+
     def exclude_episode(
         self,
         episode_id: str,
@@ -443,7 +523,8 @@ class ResidentMemoryStore:
         cleaned = query.strip()
         if not cleaned:
             return []
-        terms = [f'"{tok.replace(chr(34), "")}"' for tok in cleaned.split() if tok.strip()]
+        tokens = re.findall(r"\w+", cleaned)
+        terms = [f'"{tok}"' for tok in tokens if tok]
         if not terms:
             return []
         fts_query = " AND ".join(terms)
