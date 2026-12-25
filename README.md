@@ -24,7 +24,7 @@ Runtime state (`runs/`, `*.db*`), virtual environments (`.venv/`), and secrets (
    uv venv .venv
    uv pip install --python .venv\Scripts\python.exe -e ".[dev]"
    ```
-2. Copy `.env.example` to `.env` and adjust settings for your machine. By default, local development uses `EDDY_LLM_MODE=mock`.
+2. Copy `.env.example` to `.env` and adjust settings for your machine. By default, local development uses `EDDY_LLM_MODE=mock`. See [docs/13-provider-and-model-catalog.md](docs/13-provider-and-model-catalog.md) for modular provider switching (`nvidia`, `openrouter`, `sokaris`), live probe results, and orchestrator/resident split configuration.
 3. Run tests:
    ```powershell
    .venv\Scripts\pytest

@@ -19,9 +19,7 @@ from eddy.config import EddySettings
 from eddy.fixtures.rehearsal import DEFAULT_REHEARSAL_RUN_ID, seed_erased_line_rehearsal
 from eddy.media.marks import compare_editions, render_marks_svg
 from eddy.orchestrator.launch import CohortFormationError, LaunchSpec, launch_residency
-from eddy.providers.mock import MockProvider
-from eddy.providers.openai_compat import OpenAICompatProvider
-from eddy.providers.router import ProviderRouter
+from eddy.providers.registry import build_provider_router
 from eddy.scheduler.runner import ResidencyScheduler
 from eddy.storage.exhibition_db import ExhibitionStore
 
@@ -32,21 +30,11 @@ class ProviderSwitchPayload(BaseModel):
     reason: str = ""
 
 
-def _build_router(cfg: EddySettings, provider_override: str | None = None) -> ProviderRouter:
-    providers = {
-        "mock": MockProvider(),
-        "openai_compat": OpenAICompatProvider(
-            base_url=cfg.llm_base_url,
-            api_key=cfg.llm_api_key,
-            model_id=cfg.llm_model,
-            provider_id="openai_compat",
-            locality="local",
-        ),
-    }
-    default_id = provider_override or cfg.llm_mode
-    if default_id not in providers:
-        raise HTTPException(status_code=400, detail=f"Unknown provider {default_id!r}.")
-    return ProviderRouter(providers=providers, default_provider_id=default_id)
+def _build_router(cfg: EddySettings, provider_override: str | None = None):
+    try:
+        return build_provider_router(cfg, provider_override=provider_override)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _resolve_run_dir(runs_dir: Path, run_id: str) -> Path:

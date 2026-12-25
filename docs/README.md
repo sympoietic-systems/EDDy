@@ -50,6 +50,7 @@ A second example asks *Where does a city end for something that can only hear it
 | [10 · Cohort and providers](10-cohort-and-providers.md) | The launch brief for the model, two example populations, scheduling, specialist commissions and provider switching. |
 | [11 · Making art](11-making-art.md) | Creative coding, visual feedback, sound environments, authorship, rendering boundaries, revision and learned procedures. |
 | [12 · One resident over twenty-four hours](12-one-resident.md) | A fictional walkthrough tracing one encounter across several studios, with alternative endings. |
+| [13 · Provider and model catalog](13-provider-and-model-catalog.md) | Modular provider setup, NVIDIA Build / OpenRouter / Sokaris model comparisons, pricing snapshot, and recommended orchestrator + resident pairings. |
 
 For the artistic experience, read **12 → 11 → 02 → 03**. For the resident architecture, read **08 → 09 → 10**. For the proposed trials, read **07**. The historical aspirations in 01 remain part of the project’s record. The current investigation-only decision and the more detailed designs in 08–12 take precedence over earlier possibilities.
 

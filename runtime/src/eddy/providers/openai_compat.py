@@ -33,10 +33,12 @@ class OpenAICompatProvider:
         supports_json_mode: bool = True,
         supports_vision: bool = False,
         timeout_seconds: float = 120.0,
+        extra_headers: dict[str, str] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.timeout_seconds = timeout_seconds
+        self.extra_headers = dict(extra_headers) if extra_headers else {}
         self.capability = ProviderCapability(
             provider_id=provider_id,
             model_id=model_id,
@@ -48,7 +50,8 @@ class OpenAICompatProvider:
         )
 
     def _headers(self) -> dict[str, str]:
-        headers = {"Content-Type": "application/json"}
+        headers = {k: v for k, v in self.extra_headers.items()}
+        headers["Content-Type"] = "application/json"
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
@@ -98,8 +101,10 @@ class OpenAICompatProvider:
                 resp.raise_for_status()
                 body = resp.json()
             except httpx.HTTPError as exc:
+                detail = str(exc)
+                msg = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
                 raise ProviderError(
-                    f"Provider {self.capability.provider_id!r} HTTP error: {exc}"
+                    f"Provider {self.capability.provider_id!r} HTTP error ({msg})"
                 ) from exc
             except ValueError as exc:
                 raise ProviderError(

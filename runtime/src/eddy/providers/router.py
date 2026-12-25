@@ -20,11 +20,18 @@ class ProviderRouter:
         self,
         providers: dict[str, ProviderAdapter],
         default_provider_id: str,
+        *,
+        orchestrator_provider_id: str | None = None,
     ) -> None:
         if default_provider_id not in providers:
             raise ValueError(f"Default provider {default_provider_id!r} not registered.")
+        if orchestrator_provider_id is not None and orchestrator_provider_id not in providers:
+            raise ValueError(
+                f"Orchestrator provider {orchestrator_provider_id!r} not registered."
+            )
         self.providers = dict(providers)
         self.default_provider_id = default_provider_id
+        self.orchestrator_provider_id = orchestrator_provider_id
         self.resident_pins: dict[str, str] = {}
 
     def pin_resident(self, resident_id: str, provider_id: str) -> None:
@@ -39,16 +46,22 @@ class ProviderRouter:
         self.default_provider_id = new_provider_id
         return old
 
+    def switch_orchestrator(self, new_provider_id: str) -> str:
+        if new_provider_id not in self.providers:
+            raise ValueError(f"Unknown provider {new_provider_id!r}.")
+        old = self.orchestrator_provider_id or self.default_provider_id
+        self.orchestrator_provider_id = new_provider_id
+        return old
+
     def resolve(
         self,
         resident_id: str | None,
         data_classification: DataClassification,
     ) -> ProviderAdapter:
-        provider_id = (
-            self.resident_pins.get(resident_id, self.default_provider_id)
-            if resident_id
-            else self.default_provider_id
-        )
+        if resident_id:
+            provider_id = self.resident_pins.get(resident_id, self.default_provider_id)
+        else:
+            provider_id = self.orchestrator_provider_id or self.default_provider_id
         adapter = self.providers[provider_id]
         if data_classification == "local_only" and adapter.capability.locality != "local":
             raise ProviderPolicyError(
@@ -73,6 +86,8 @@ class ProviderRouter:
         ts = effective_at or _utc_now()
         if scope == "default":
             old_provider = self.switch_default(new_provider_id)
+        elif scope == "orchestrator":
+            old_provider = self.switch_orchestrator(new_provider_id)
         else:
             old_provider = self.resident_pins.get(scope, self.default_provider_id)
             self.pin_resident(scope, new_provider_id)
@@ -94,7 +109,7 @@ class ProviderRouter:
             timestamp=ts,
             elapsed_seconds=0.0,
             event_type="provider_switched",
-            actor_id=None if scope == "default" else scope,
+            actor_id=None if scope in ("default", "orchestrator") else scope,
             visibility="public",
             summary=f"Provider route switched ({scope}): {old_provider} -> {new_provider_id}.",
             payload=row,

@@ -15,25 +15,8 @@ from eddy.config import EddySettings
 from eddy.export.static_bundle import export_static_replay
 from eddy.fixtures.rehearsal import DEFAULT_REHEARSAL_RUN_ID, seed_erased_line_rehearsal
 from eddy.orchestrator.launch import LaunchSpec, launch_residency
-from eddy.providers.mock import MockProvider
-from eddy.providers.openai_compat import OpenAICompatProvider
-from eddy.providers.router import ProviderRouter
+from eddy.providers.registry import ALL_PROVIDER_IDS, build_adapter, build_provider_router
 from eddy.scheduler.runner import ResidencyScheduler
-
-
-def _make_router(settings: EddySettings, provider_override: str | None = None) -> ProviderRouter:
-    providers = {
-        "mock": MockProvider(),
-        "openai_compat": OpenAICompatProvider(
-            base_url=settings.llm_base_url,
-            api_key=settings.llm_api_key,
-            model_id=settings.llm_model,
-            provider_id="openai_compat",
-            locality="local",
-        ),
-    }
-    default_id = provider_override or settings.llm_mode
-    return ProviderRouter(providers=providers, default_provider_id=default_id)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -60,7 +43,19 @@ def main(argv: list[str] | None = None) -> None:
         "--condition", choices=("contact", "isolated", "solo"), default="contact"
     )
     launch_p.add_argument("--collection", type=Path, default=None, help="Local JSON source collection.")
-    launch_p.add_argument("--provider", choices=("mock", "openai_compat"), default=None)
+    launch_p.add_argument("--provider", choices=ALL_PROVIDER_IDS, default=None)
+    launch_p.add_argument(
+        "--orchestrator-provider",
+        choices=ALL_PROVIDER_IDS,
+        default=None,
+        help="Override provider used once for launch cohort formation.",
+    )
+    launch_p.add_argument(
+        "--data-classification",
+        choices=("local_only", "cloud_eligible"),
+        default="local_only",
+        help="Required to be cloud_eligible when routing to nvidia/openrouter/sokaris.",
+    )
     launch_p.add_argument("--steps", type=int, default=0, help="Initial turns to execute.")
     launch_p.add_argument("--run-id", default=None, help="Optional explicit run ID.")
     launch_p.add_argument("--runs-dir", type=Path, default=None, help="Override EDDY_RUNS_DIR.")
@@ -68,7 +63,7 @@ def main(argv: list[str] | None = None) -> None:
     step_p = sub.add_parser("step", help="Resume an existing residency and execute turns.")
     step_p.add_argument("--run-id", required=True)
     step_p.add_argument("--steps", type=int, default=4)
-    step_p.add_argument("--provider", choices=("mock", "openai_compat"), default=None)
+    step_p.add_argument("--provider", choices=ALL_PROVIDER_IDS, default=None)
     step_p.add_argument("--runs-dir", type=Path, default=None, help="Override EDDY_RUNS_DIR.")
 
     run_p = sub.add_parser(
@@ -77,7 +72,7 @@ def main(argv: list[str] | None = None) -> None:
     run_p.add_argument("--run-id", required=True)
     run_p.add_argument("--interval", type=float, default=5.0, help="Seconds between turns.")
     run_p.add_argument("--max-steps", type=int, default=None, help="Optional step cap.")
-    run_p.add_argument("--provider", choices=("mock", "openai_compat"), default=None)
+    run_p.add_argument("--provider", choices=ALL_PROVIDER_IDS, default=None)
     run_p.add_argument("--runs-dir", type=Path, default=None, help="Override EDDY_RUNS_DIR.")
 
     export_p = sub.add_parser("export", help="Export a dated static replay bundle (public only).")
@@ -86,9 +81,15 @@ def main(argv: list[str] | None = None) -> None:
     export_p.add_argument("--runs-dir", type=Path, default=None, help="Override EDDY_RUNS_DIR.")
 
     probe_p = sub.add_parser(
-        "probe-llm", help="Check connectivity and models on EDDY_LLM_BASE_URL."
+        "probe-llm", help="Check connectivity and models for a configured provider."
     )
-    probe_p.add_argument("--base-url", default=None, help="Override EDDY_LLM_BASE_URL.")
+    probe_p.add_argument(
+        "--provider",
+        choices=ALL_PROVIDER_IDS,
+        default=None,
+        help="Provider to probe (defaults to EDDY_LLM_MODE).",
+    )
+    probe_p.add_argument("--base-url", default=None, help="Override provider base URL.")
 
     args = parser.parse_args(argv)
     settings = EddySettings()
@@ -110,7 +111,11 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.command == "launch":
         target = args.runs_dir if args.runs_dir is not None else settings.runs_dir
-        router = _make_router(settings, provider_override=args.provider)
+        router = build_provider_router(
+            settings,
+            provider_override=args.provider,
+            orchestrator_provider_override=args.orchestrator_provider,
+        )
         collection_items: list[dict[str, str]] = []
         collection_path_str: str | None = None
         if args.collection is not None:
@@ -124,6 +129,7 @@ def main(argv: list[str] | None = None) -> None:
             min_residents=args.min_residents,
             max_residents=args.max_residents,
             condition=args.condition,
+            data_classification=args.data_classification,
             collection_items=collection_items,
             collection_path=collection_path_str,
             run_id=args.run_id,
@@ -153,7 +159,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "step":
         target = args.runs_dir if args.runs_dir is not None else settings.runs_dir
         run_dir = Path(target) / args.run_id
-        router = _make_router(settings, provider_override=args.provider)
+        router = build_provider_router(settings, provider_override=args.provider)
 
         async def _run_step() -> None:
             sched = ResidencyScheduler.resume(run_dir, router)
@@ -169,7 +175,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "run":
         target = args.runs_dir if args.runs_dir is not None else settings.runs_dir
         run_dir = Path(target) / args.run_id
-        router = _make_router(settings, provider_override=args.provider)
+        router = build_provider_router(settings, provider_override=args.provider)
 
         async def _run_auto() -> None:
             sched = ResidencyScheduler.resume(run_dir, router)
@@ -192,11 +198,11 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if args.command == "probe-llm":
-        base_url = args.base_url or settings.llm_base_url
-        adapter = OpenAICompatProvider(
-            base_url=base_url,
-            api_key=settings.llm_api_key,
-            model_id=settings.llm_model,
+        provider_id = args.provider or settings.llm_mode
+        adapter = build_adapter(
+            settings,
+            provider_id,
+            base_url_override=args.base_url,
         )
         result = asyncio.run(adapter.healthcheck())
         print(json.dumps(result, indent=2))

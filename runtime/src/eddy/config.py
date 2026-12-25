@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+ProviderName = Literal["mock", "openai_compat", "nvidia", "openrouter", "sokaris"]
+
 
 class EddySettings(BaseSettings):
     """Settings loaded from environment variables prefixed with ``EDDY_``."""
@@ -18,10 +20,25 @@ class EddySettings(BaseSettings):
         extra="ignore",
     )
 
-    llm_mode: Literal["mock", "openai_compat"] = "mock"
+    # Active default (resident / general-use) provider & model
+    llm_mode: ProviderName = "mock"
     llm_base_url: str = "http://127.0.0.1:8080/v1"
     llm_api_key: str = ""
     llm_model: str = ""
+
+    # Optional launch orchestrator override (empty falls back to llm_mode / llm_model)
+    orchestrator_provider: Literal["", "mock", "openai_compat", "nvidia", "openrouter", "sokaris"] = ""
+    orchestrator_model: str = ""
+
+    # Cloud provider credentials & base URLs
+    nvidia_api_key: str = ""
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+
+    sokaris_api_key: str = ""
+    sokaris_base_url: str = "https://token.sokaris.com.cn/v1"
 
     runs_dir: Path = Path("./runs")
     host: str = "127.0.0.1"

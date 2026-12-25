@@ -14,6 +14,7 @@ from eddy.providers.base import (
 )
 from eddy.providers.mock import MockProvider
 from eddy.providers.openai_compat import OpenAICompatProvider
+from eddy.providers.registry import PROVIDER_PRESETS, ProviderSpec, build_adapter, build_provider_router
 from eddy.providers.router import ProviderRouter
 
 __all__ = [
@@ -23,11 +24,15 @@ __all__ = [
     "LLMResponse",
     "MockProvider",
     "OpenAICompatProvider",
+    "PROVIDER_PRESETS",
     "ProviderAdapter",
     "ProviderCapability",
     "ProviderError",
     "ProviderLocality",
     "ProviderPolicyError",
     "ProviderRouter",
+    "ProviderSpec",
+    "build_adapter",
+    "build_provider_router",
     "extract_json_object",
 ]
