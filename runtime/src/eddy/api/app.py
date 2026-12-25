@@ -30,9 +30,17 @@ class ProviderSwitchPayload(BaseModel):
     reason: str = ""
 
 
-def _build_router(cfg: EddySettings, provider_override: str | None = None):
+def _build_router(
+    cfg: EddySettings,
+    provider_override: str | None = None,
+    orchestrator_provider_override: str | None = None,
+):
     try:
-        return build_provider_router(cfg, provider_override=provider_override)
+        return build_provider_router(
+            cfg,
+            provider_override=provider_override,
+            orchestrator_provider_override=orchestrator_provider_override,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -270,9 +278,14 @@ def create_app(settings: EddySettings | None = None) -> FastAPI:
     async def operator_launch_run(
         spec: LaunchSpec,
         provider: str | None = Query(default=None),
+        orchestrator_provider: str | None = Query(default=None),
         initial_steps: int = Query(default=0, ge=0, le=100),
     ) -> dict:
-        router = _build_router(cfg, provider_override=provider)
+        router = _build_router(
+            cfg,
+            provider_override=provider,
+            orchestrator_provider_override=orchestrator_provider,
+        )
         try:
             result = await launch_residency(runs_dir, spec, router)
         except CohortFormationError as exc:
@@ -355,5 +368,12 @@ def create_app(settings: EddySettings | None = None) -> FastAPI:
         @app.get("/", include_in_schema=False)
         def serve_index() -> FileResponse:
             return FileResponse(str(index_file), media_type="text/html")
+
+        operator_ui_file = candidate_dist / "operator-ui.html"
+        if operator_ui_file.is_file():
+
+            @app.get("/operator-ui", include_in_schema=False)
+            def serve_operator_ui() -> FileResponse:
+                return FileResponse(str(operator_ui_file), media_type="text/html")
 
     return app

@@ -21,7 +21,13 @@ from eddy.models import (
     WorkEdition,
 )
 from eddy.orchestrator.launch import LaunchSpec
-from eddy.providers.base import LLMRequest, ProviderError, extract_json_object
+from eddy.providers.base import (
+    LLMMessage,
+    LLMRequest,
+    ProviderError,
+    ProviderPolicyError,
+    extract_json_object,
+)
 from eddy.providers.router import ProviderRouter
 from eddy.scheduler.actions import (
     AbstainAction,
@@ -270,30 +276,56 @@ class ResidencyScheduler:
                             )
 
             adapter = self.router.resolve(resident_id, self.spec.data_classification)
-            req = LLMRequest(
-                messages=ctx.messages,
-                temperature=0.7,
-                max_tokens=self.spec.max_output_tokens_per_turn,
-                response_format_json=True,
-                data_classification=self.spec.data_classification,
-                logical_action_id=action_id,
-            )
-
+            messages = list(ctx.messages)
             error_msg: str | None = None
             decision: TurnDecision | None = None
             provider_id = adapter.capability.provider_id
             model_id = adapter.capability.model_id
             latency_ms = 0.0
+            repair_attempts = 0
+            max_repairs = 1
 
-            try:
-                resp = await adapter.complete(req)
-                provider_id = resp.provider_id
-                model_id = resp.model_id
-                latency_ms = resp.latency_ms
-                raw_obj = extract_json_object(resp.content)
-                decision = TurnDecision.model_validate(raw_obj)
-            except (ProviderError, ValidationError, json.JSONDecodeError) as exc:
-                error_msg = str(exc)
+            for attempt in range(max_repairs + 1):
+                req_action_id = (
+                    action_id if attempt == 0 else f"{action_id}-repair-{attempt}"
+                )
+                req = LLMRequest(
+                    messages=messages,
+                    temperature=0.7 if attempt == 0 else 0.2,
+                    max_tokens=self.spec.max_output_tokens_per_turn,
+                    response_format_json=True,
+                    data_classification=self.spec.data_classification,
+                    logical_action_id=req_action_id,
+                )
+                raw_content = ""
+                try:
+                    resp = await adapter.complete(req)
+                    raw_content = resp.content
+                    provider_id = resp.provider_id
+                    model_id = resp.model_id
+                    latency_ms += resp.latency_ms
+                    raw_obj = extract_json_object(resp.content)
+                    decision = TurnDecision.model_validate(raw_obj)
+                    error_msg = None
+                    break
+                except ProviderPolicyError:
+                    raise
+                except (ProviderError, ValidationError, json.JSONDecodeError) as exc:
+                    error_msg = str(exc)
+                    if attempt < max_repairs:
+                        repair_attempts += 1
+                        if raw_content:
+                            messages.append(LLMMessage(role="assistant", content=raw_content))
+                        messages.append(
+                            LLMMessage(
+                                role="user",
+                                content=(
+                                    "Your previous response could not be parsed as a valid "
+                                    f"TurnDecision JSON object ({error_msg}). Return ONLY a "
+                                    "single valid JSON object matching the required schema."
+                                ),
+                            )
+                        )
 
             accepted = False
             action_kind = "invalid"
@@ -361,7 +393,8 @@ class ResidencyScheduler:
                         "token_estimate": ctx.token_estimate,
                         "provider_id": provider_id,
                         "model_id": model_id,
-                        "latency_ms": latency_ms,
+                        "latency_ms": round(latency_ms, 2),
+                        "repair_attempts": repair_attempts,
                         "error": error_msg,
                     },
                 )

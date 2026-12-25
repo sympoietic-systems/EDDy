@@ -73,12 +73,14 @@ class ProviderAdapter(Protocol):
     async def healthcheck(self) -> dict[str, Any]: ...
 
 
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
 
 
 def extract_json_object(text: str) -> dict[str, Any]:
     """Extract and parse the first JSON object from a model response."""
-    stripped = text.strip()
+    cleaned = _THINK_BLOCK_RE.sub("", text).strip()
+    stripped = cleaned
     if stripped.startswith("{"):
         try:
             parsed = json.loads(stripped)
@@ -87,7 +89,7 @@ def extract_json_object(text: str) -> dict[str, Any]:
         except json.JSONDecodeError:
             pass
 
-    fence_match = _FENCE_RE.search(text)
+    fence_match = _FENCE_RE.search(cleaned)
     if fence_match:
         try:
             parsed = json.loads(fence_match.group(1))
@@ -97,14 +99,14 @@ def extract_json_object(text: str) -> dict[str, Any]:
             pass
 
     # Balanced-brace fallback scanning from first '{'
-    start = text.find("{")
+    start = cleaned.find("{")
     if start != -1:
         decoder = json.JSONDecoder()
         try:
-            parsed, _ = decoder.raw_decode(text[start:])
+            parsed, _ = decoder.raw_decode(cleaned[start:])
             if isinstance(parsed, dict):
                 return parsed
         except json.JSONDecodeError:
             pass
 
-    raise ProviderError(f"Could not extract valid JSON object from response: {text[:240]!r}")
+    raise ProviderError(f"Could not extract valid JSON object from response: {cleaned[:240]!r}")

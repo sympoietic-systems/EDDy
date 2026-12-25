@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { defineConfig } from "vite";
 
 export default defineConfig({
@@ -7,6 +8,7 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       "/api": "http://127.0.0.1:8010",
+      "/operator": "http://127.0.0.1:8010",
       "/healthz": "http://127.0.0.1:8010",
     },
   },
@@ -17,5 +19,11 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      input: {
+        index: resolve(__dirname, "index.html"),
+        "operator-ui": resolve(__dirname, "operator-ui.html"),
+      },
+    },
   },
 });

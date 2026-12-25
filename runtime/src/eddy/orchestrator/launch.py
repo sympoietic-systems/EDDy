@@ -105,7 +105,7 @@ class LaunchSpec(BaseModel):
     collection_items: list[dict[str, str]] = Field(default_factory=list)
     collection_path: str | None = None
     max_total_calls: int | None = Field(default=None, ge=1)
-    max_output_tokens_per_turn: int = Field(default=800, ge=128, le=8192)
+    max_output_tokens_per_turn: int = Field(default=1536, ge=128, le=8192)
     max_concurrent_calls: int = Field(default=1, ge=1, le=8)
     data_classification: DataClassification = "local_only"
     condition: Literal["contact", "isolated", "solo"] = "contact"
@@ -277,7 +277,7 @@ async def launch_residency(
         req = LLMRequest(
             messages=messages,
             temperature=0.6,
-            max_tokens=max(spec.max_output_tokens_per_turn, 1200),
+            max_tokens=max(spec.max_output_tokens_per_turn, 2048),
             response_format_json=True,
             data_classification=spec.data_classification,
             logical_action_id=f"launch-{run_id}-attempt-{attempt}",

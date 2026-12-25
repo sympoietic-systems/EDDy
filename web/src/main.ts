@@ -927,8 +927,11 @@ async function bootstrap(): Promise<void> {
   try {
     state.runs = await fetchRuns();
     if (state.runs.length > 0) {
+      const requested = new URLSearchParams(window.location.search).get("run");
       const preferred =
-        state.runs.find((r) => r.run_id === "rehearsal-erased-line-01") ?? state.runs[0];
+        (requested ? state.runs.find((r) => r.run_id === requested) : undefined) ??
+        state.runs.find((r) => r.run_id === "rehearsal-erased-line-01") ??
+        state.runs[0];
       await loadRun(preferred.run_id);
       return;
     }
